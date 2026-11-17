@@ -24,7 +24,7 @@ EMOTION_FATIGUE_WEIGHTS = {
     "happy": 0.7,
     "sad": 1.0,
     "surprise": 0.0,
-    "neutral": 0.7,
+    "neutral": 0.3,
 }
 EMOTION_DROWSY_SCORE_THRESHOLD = 0.5
 EMOTION_DROWSY_SECONDS = 3.0

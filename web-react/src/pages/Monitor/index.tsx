@@ -10,7 +10,7 @@ import type {
   AnalysisResult, ChartPoint, DriverEvent, Emotion, FatigueAssessment, FatigueLevel,
   Sensitivity, TripSummary,
 } from '../../features/monitoring/types';
-import { assessFatigue, SENSITIVITY_CONFIG } from '../../features/monitoring/fatigueScoring';
+import { RiskLeveler, SENSITIVITY_CONFIG } from '../../features/monitoring/fatigueScoring';
 import { playAlarm, playChime, primeAudio, speak } from '../../features/monitoring/alerts';
 import GazePanel from '../../features/gaze/components/GazePanel';
 import { useGazePrediction } from '../../features/gaze/hooks/useGazePrediction';
@@ -154,7 +154,10 @@ export default function App() {
   const gazeDrowsyRef = useRef(false);
   const mutedRef = useRef(false);
   const sensitivityRef = useRef<Sensitivity>('standard');
-  const fatigueSinceRef = useRef<number | null>(null);
+  const riskLevelerRef = useRef(new RiskLeveler());
+  const lastRiskAtRef = useRef<number | null>(null);
+  const lastModerateAlarmAtRef = useRef<number>(-Infinity);
+  const lastSevereAlarmAtRef = useRef<number>(-Infinity);
   const lastFatigueLevelRef = useRef<FatigueLevel>('none');
   const lastAttentionStateRef = useRef<'deliberate_mw' | 'spontaneous_mw' | null>(null);
   const tripStartedAtRef = useRef<number | null>(null);
@@ -207,6 +210,7 @@ export default function App() {
   }
 
   // 疲劳等级跃迁 / 走神触发时记录事件并声光提醒；用 ref 去重，避免每帧重复播报。
+  // 声音策略：mild 只做 HUD 变色提示不响声音；moderate/severe 分别带节流与冷却，避免连报打扰。
   useEffect(() => {
     const level = fatigueAssessment?.level ?? 'none';
     if (level !== lastFatigueLevelRef.current) {
@@ -214,14 +218,20 @@ export default function App() {
         const label = level === 'severe' ? '重度疲劳' : level === 'moderate' ? '中度疲劳' : '轻度疲劳';
         addEvent(level as DriverEvent['kind'], label);
         if (!mutedRef.current) {
+          const nowMs = performance.now();
+          const config = SENSITIVITY_CONFIG[sensitivityRef.current];
           if (level === 'severe') {
-            playAlarm();
-            speak('检测到疲劳驾驶，请立即靠边停车休息');
+            if (nowMs - lastSevereAlarmAtRef.current >= config.severeCooldownSec * 1000) {
+              lastSevereAlarmAtRef.current = nowMs;
+              playAlarm();
+              speak('检测到疲劳驾驶，请立即靠边停车休息');
+            }
           } else if (level === 'moderate') {
-            playChime();
-            speak('请注意休息，保持专注');
-          } else {
-            playChime();
+            if (nowMs - lastModerateAlarmAtRef.current >= config.moderateCooldownSec * 1000) {
+              lastModerateAlarmAtRef.current = nowMs;
+              playChime();
+              speak('请注意休息，保持专注');
+            }
           }
         }
       }
@@ -365,18 +375,25 @@ export default function App() {
         setResult({ ...nextResult, pose: alignPoseSides(nextResult.pose) });
         setHistory((previous) => [...previous, { ear: nextResult.ear, threshold: nextResult.threshold }].slice(-80));
 
-        // 疲劳评估：结合视线判定与持续时长，得出评分与分级。
-        const fatiguedNow = nextResult.is_fatigued || gazeDrowsyRef.current;
+        // 疲劳评估：泄漏桶式风险积分。闭眼/打哈欠/情绪/视线分别以速率累加并按 λ 衰减，
+        // 用带迟滞的阈值得到稳定等级——既避免单帧抖动误报，又让强信号（闭眼）能及时报警。
         const nowMs = performance.now();
-        if (fatiguedNow) {
-          if (fatigueSinceRef.current == null) fatigueSinceRef.current = nowMs;
-        } else {
-          fatigueSinceRef.current = null;
-        }
-        const fatigueSeconds = fatiguedNow && fatigueSinceRef.current != null
-          ? (nowMs - fatigueSinceRef.current) / 1000
+        const dtSec = lastRiskAtRef.current == null ? 0 : (nowMs - lastRiskAtRef.current) / 1000;
+        lastRiskAtRef.current = nowMs;
+        const driveElapsedSec = tripStartedAtRef.current != null
+          ? (Date.now() - tripStartedAtRef.current) / 1000
           : 0;
-        setFatigueAssessment(assessFatigue(nextResult, gazeDrowsyRef.current, fatigueSeconds, SENSITIVITY_CONFIG[sensitivityRef.current]));
+        setFatigueAssessment(riskLevelerRef.current.evaluate(
+          {
+            eyeClosed: nextResult.eye_drowsy ?? false,
+            yawnOrLean: nextResult.is_drowsy ?? false,
+            gazeDrowsy: gazeDrowsyRef.current,
+            emotionProbabilities: nextResult.emotion_probabilities,
+          },
+          dtSec,
+          SENSITIVITY_CONFIG[sensitivityRef.current],
+          driveElapsedSec,
+        ));
 
         const completed = performance.now();
         frameTimes.push(completed - lastCompleted);
@@ -442,7 +459,10 @@ export default function App() {
   }, [result, analyzing, cameraOn, showPoseKeypoints]);
 
   function clearTripState() {
-    fatigueSinceRef.current = null;
+    riskLevelerRef.current.reset();
+    lastRiskAtRef.current = null;
+    lastModerateAlarmAtRef.current = -Infinity;
+    lastSevereAlarmAtRef.current = -Infinity;
     lastFatigueLevelRef.current = 'none';
     lastAttentionStateRef.current = null;
     tripStartedAtRef.current = null;
