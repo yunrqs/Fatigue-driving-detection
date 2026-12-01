@@ -56,3 +56,6 @@ class FatigueResult:
     pose_drowsy: bool = False
     pose_lean_duration: float = 0.0
     pose: Optional[BodyPoseResult] = None
+    # 检测到的最大人脸框 [x, y, w, h]（像素），未检测到为 None。
+    # 供上层复用做情绪识别 ROI，避免同一帧重复运行一套人脸检测器。
+    face_box: Optional[List[int]] = None

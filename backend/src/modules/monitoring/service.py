@@ -7,7 +7,6 @@ import threading
 import time
 from dataclasses import asdict
 
-import cv2
 import numpy as np
 
 from backend.src.config.model_assets import resolve_face_predictor
@@ -33,10 +32,15 @@ EMOTION_DROWSY_SECONDS = 3.0
 class AnalysisSession:
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        # 模型加载（含可能数十秒的下载）用独立锁串行化，不占用分析锁。
+        # 这样 start() 下载模型期间不会阻塞 analyze/health/reset。
+        self._load_lock = threading.Lock()
         self.blink_detector = None
         self.emotion_recognizer = None
         self.fatigue_detector = None
-        self.face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        # 人脸框与情绪 ROI 复用疲劳检测器的 dlib 检测结果，不再单独跑 Haar 级联。
+        # 代际计数：close() 递增，用于放弃"关闭过程中加载完成"的陈旧模型。
+        self._generation = 0
         self.started_at = time.monotonic()
         self.frames = 0
         self.face_frames = 0
@@ -53,9 +57,13 @@ class AnalysisSession:
         )
 
     def start(self) -> None:
-        with self.lock:
+        # 加载可能包含 95 MB 模型下载，耗时数十秒。用独立锁串行化加载，
+        # 全程不占用 self.lock，避免阻塞正在进行的 analyze/health/reset。
+        with self._load_lock:
             if self.ready:
                 return
+            # 记录进入加载时的代际，发布前若已被 close() 递增则丢弃模型。
+            generation_at_start = self._generation
             from backend.src.algorithms.blink_detection.blink_detector import BlinkDetector
             from backend.src.algorithms.blink_detection.config import BlinkConfig
             from backend.src.algorithms.emotion.use_model import EmotionRecognizer
@@ -70,6 +78,8 @@ class AnalysisSession:
             predictor_path = resolve_face_predictor()
             # 两个模型都成功后再更新会话，加载失败时释放已经创建的资源。
             detector = BlinkDetector(BlinkConfig(mode="robust"))
+            recognizer = None
+            fatigue = None
             try:
                 # 旧模块的 Unicode 输出在部分 Windows 控制台会报编码错误。
                 with contextlib.redirect_stdout(io.StringIO()):
@@ -77,15 +87,27 @@ class AnalysisSession:
                 fatigue = FatigueDetector(BodyRecognitionConfig(predictor_path=str(predictor_path)))
             except Exception:
                 detector.close()
+                if fatigue is not None:
+                    fatigue.close()
                 raise
-            self.blink_detector = detector
-            self.emotion_recognizer = recognizer
-            self.fatigue_detector = fatigue
-            self.started_at = time.monotonic()
+            # 仅在发布阶段短暂持锁，避免在持锁期间做重活。
+            with self.lock:
+                # 发布前再检查：加载期间可能已被 close() 关闭。
+                if self._generation != generation_at_start:
+                    detector.close()
+                    if fatigue is not None:
+                        fatigue.close()
+                    raise RuntimeError("会话已关闭，放弃加载的模型")
+                self.blink_detector = detector
+                self.emotion_recognizer = recognizer
+                self.fatigue_detector = fatigue
+                self.started_at = time.monotonic()
 
     def close(self) -> None:
         """服务退出时释放 MediaPipe 模型资源。"""
         with self.lock:
+            # 递增代际：使加载过程中被并发 close 的模型在发布前被识别为陈旧。
+            self._generation += 1
             if self.blink_detector is not None:
                 self.blink_detector.close()
             self.blink_detector = None
@@ -114,16 +136,15 @@ class AnalysisSession:
                 raise RuntimeError("识别模型尚未加载")
             self.frames += 1
             blink = self.blink_detector.process_frame(frame)
+            # 疲劳检测内部已用 dlib 检测人脸并输出裁剪后的 face_box；
+            # 直接复用它做情绪 ROI，省掉一帧内的第二次灰度转换与 Haar 级联检测。
             fatigue = self.fatigue_detector.process_frame(frame)
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
-            face_box = None
+            face_box = fatigue.face_box
             emotion = None
             confidence = None
             probabilities = {}
-            if len(faces):
-                x, y, w, h = max(faces, key=lambda item: int(item[2]) * int(item[3]))
-                face_box = [int(x), int(y), int(w), int(h)]
+            if face_box:
+                x, y, w, h = face_box
                 roi = frame[y:y + h, x:x + w]
                 emotion, confidence, probabilities = self.emotion_recognizer.predict(roi)
             if blink.face_detected:

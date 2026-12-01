@@ -15,6 +15,8 @@ interface Props {
   collapsed: boolean;
   showPoseKeypoints: boolean;
   onTogglePoseKeypoints: (checked: boolean) => void;
+  faceMaskEnabled: boolean;
+  onToggleFaceMask: (checked: boolean) => void;
   onToggleCollapsed: () => void;
   onCamera: () => void;
   onStart: () => void;
@@ -106,6 +108,11 @@ export default function Sidebar(props: Props) {
             onChange={event => props.onTogglePoseKeypoints(event.target.checked)} />
           <span className="button-label">显示肢体关键点</span>
         </label>
+        <label className="point-toggle" title="用奶娃表情贴图遮挡实时画面与截图中的人脸；识别仍使用原始帧">
+          <input type="checkbox" checked={props.faceMaskEnabled} aria-label="遮挡人脸"
+            onChange={event => props.onToggleFaceMask(event.target.checked)} />
+          <span className="button-label">遮挡人脸</span>
+        </label>
       </ControlGroup>
       <ControlGroup id="driving-assist" label="驾驶辅助" icon="shield">
         <label className="point-toggle" title="静音声音告警（提示音与语音）">
@@ -131,8 +138,8 @@ export default function Sidebar(props: Props) {
         </div>
         <SideButton icon="reset" onClick={props.onEndTrip} aria-label="结束监测并查看行程总结" title="结束监测并查看行程总结">结束监测</SideButton>
       </ControlGroup>
-      <div className="privacy-note" title="本地处理：画面仅在本机分析，不保存视频。">
-        <Icon name="shield" /><div><strong>本地处理</strong><p>画面仅在本机分析，不保存视频。</p></div>
+      <div className="privacy-note" title="人脸在显示与截图中被遮挡；识别仍需原始帧，画面仅在本机分析、不保存视频。">
+        <Icon name="shield" /><div><strong>本地处理</strong><p>人脸在显示与截图中被遮挡；识别仍需原始帧，画面仅在本机分析、不保存视频。</p></div>
       </div>
       </div>
       <ControlGroup id="tool-controls" label="工具" icon="tools" className="tools-group">

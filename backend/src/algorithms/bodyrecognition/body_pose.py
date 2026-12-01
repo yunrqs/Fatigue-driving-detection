@@ -243,8 +243,10 @@ class BodyPoseDetector:
         thre2 = 0.05
         multiplier = [x * boxsize / ori_img.shape[0] for x in scale_search]
 
-        heatmap_avg = np.zeros((ori_img.shape[0], ori_img.shape[1], 19))
-        paf_avg = np.zeros((ori_img.shape[0], ori_img.shape[1], 38))
+        # 用 float32：模型输出本就是 fp32，np.zeros 默认 float64 会让这两个
+        # 全分辨率缓冲区多占一倍内存，并拖慢后续逐点累加与 resize。
+        heatmap_avg = np.zeros((ori_img.shape[0], ori_img.shape[1], 19), dtype=np.float32)
+        paf_avg = np.zeros((ori_img.shape[0], ori_img.shape[1], 38), dtype=np.float32)
 
         for m in multiplier:
             image_to_test = cv2.resize(ori_img, (0, 0), fx=m, fy=m,

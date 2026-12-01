@@ -6,6 +6,11 @@ const emptyFrame: GazeFrame = { point: null, faceDetected: false, fps: 0 };
 export function useGazePrediction(video: RefObject<HTMLVideoElement | null>, cameraOn: boolean) {
   const service = useRef<GazeService | null>(null);
   const epoch = useRef(0);
+  // gazeService 每 50ms 回调一次。高频帧先写入 ref，再节流发布到 React state，
+  // 避免 20fps 的 setFrame 驱动整个 App（Sidebar、ResultPanels 等）重渲染。
+  // 落点有无 / 人脸有无这类状态切换立即发布，保证界面反馈不被节流延迟。
+  const frameRef = useRef<GazeFrame>(emptyFrame);
+  const lastPublishRef = useRef(0);
   const [status, setStatus] = useState<'idle' | 'loading' | 'running' | 'paused' | 'error'>('idle');
   const [frame, setFrame] = useState<GazeFrame>(emptyFrame);
   const [calibrated, setCalibrated] = useState(false);
@@ -17,12 +22,26 @@ export function useGazePrediction(video: RefObject<HTMLVideoElement | null>, cam
 
   const pause = useCallback(() => {
     epoch.current++; service.current?.pause();
+    frameRef.current = emptyFrame;
     setStatus('paused'); setFrame(emptyFrame); setCalibrating(false); setValidating(false);
     setMessage('视线预测已关闭。');
   }, []);
   const invalidate = useCallback(() => {
     service.current?.reset(); setCalibrated(false); setCalibrating(false); setValidating(false);
-    setValidation(null); setFrame(emptyFrame);
+    setValidation(null); frameRef.current = emptyFrame; setFrame(emptyFrame);
+  }, []);
+
+  // 节流发布：普通帧最多每 100ms 触发一次重渲染；状态切换帧立即发布。
+  const publishFrame = useCallback((next: GazeFrame) => {
+    const previous = frameRef.current;
+    const stateChanged = !!previous.point !== !!next.point
+      || previous.faceDetected !== next.faceDetected;
+    frameRef.current = next;
+    const now = performance.now();
+    if (stateChanged || now - lastPublishRef.current >= 100) {
+      lastPublishRef.current = now;
+      setFrame(next);
+    }
   }, []);
 
   useEffect(() => {
@@ -50,7 +69,7 @@ export function useGazePrediction(video: RefObject<HTMLVideoElement | null>, cam
         service.current = new Service();
       }
       await service.current.start(video.current, next => {
-        if (run === epoch.current) setFrame(next);
+        if (run === epoch.current) publishFrame(next);
       }, error => {
         if (run !== epoch.current) return;
         epoch.current++; setStatus('error'); setFrame(emptyFrame);

@@ -103,6 +103,13 @@ class FatigueDetector:
 
         # 取面积最大的人脸，与 monitoring 中情绪识别保持一致。
         rect = max(faces, key=lambda r: r.width() * r.height())
+        # dlib 框可能越界，裁剪到图像内，供上层直接切片做情绪 ROI。
+        height, width = frame.shape[:2]
+        x = max(0, min(int(rect.left()), width - 1))
+        y = max(0, min(int(rect.top()), height - 1))
+        w = max(1, min(int(rect.width()), width - x))
+        h = max(1, min(int(rect.height()), height - y))
+        face_box = [x, y, w, h]
         shape = self.predictor(gray, rect)
         landmarks = [(p.x, p.y) for p in shape.parts()]
 
@@ -140,6 +147,7 @@ class FatigueDetector:
             pose_drowsy=pose_drowsy,
             pose_lean_duration=pose_lean_duration,
             pose=body_pose,
+            face_box=face_box,
         )
 
     def reset(self) -> None:

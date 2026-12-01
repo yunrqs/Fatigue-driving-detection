@@ -146,6 +146,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outl
 .privacy-note > .icon { width: 20px; height: 20px; color: var(--cyan); }
 .privacy-note strong { font-size: 13px; }
 .privacy-note p { margin: 6px 0 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
+/* 长隐私说明在窄视口下可正常换行收缩，避免撑宽侧栏造成横向溢出。 */
+.privacy-note > div { min-width: 0; }
 
 /* 3. 主区域：实时画面占满整行，疲劳驾驶与情绪状态并列，下方展示眨眼与视线结果。 */
 .workspace { min-width: 0; padding: 30px 28px 36px; }
@@ -278,6 +280,18 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
 .scan-symbol .icon { width: 44px; height: 44px; }
 .video-placeholder strong { margin-top: 22px; font-size: 20px; }
 .video-placeholder p { margin: 10px 16px 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+.video-placeholder .video-fallback-hint { margin-top: 18px; font-size: 12px; }
+.video-fallback-btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  margin-top: 12px; padding: 10px 18px;
+  border: 1px solid #289f9c; border-radius: 8px;
+  background: rgba(66, 232, 209, .08); color: var(--cyan);
+  font: inherit; font-size: 13px; cursor: pointer;
+  transition: background .15s ease;
+}
+.video-fallback-btn:hover:not(:disabled) { background: rgba(66, 232, 209, .18); }
+.video-fallback-btn:disabled { opacity: .5; cursor: not-allowed; }
+.video-fallback-btn .icon { width: 16px; height: 16px; }
 .frame-corners i { position: absolute; z-index: 4; width: 24px; height: 24px; border-color: #25a69f; border-style: solid; pointer-events: none; }
 .frame-corners i:nth-child(1) { top: 15px; left: 15px; border-width: 1px 0 0 1px; }
 .frame-corners i:nth-child(2) { top: 15px; right: 15px; border-width: 1px 1px 0 0; }
