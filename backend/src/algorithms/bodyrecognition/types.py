@@ -29,6 +29,7 @@ class BodyPoseResult:
     left_wrist_raise: Optional[float] = None    # 手腕相对肩部高度（归一化）
     right_wrist_raise: Optional[float] = None
     lean_angle: Optional[float] = None          # 身体侧倾角（度）
+    lean_source: Optional[str] = None           # 侧倾来源：hip（颈-髋）/ shoulder（肩线降级）
     shoulder_tilt: Optional[float] = None       # 肩部倾斜角（度）
 
 

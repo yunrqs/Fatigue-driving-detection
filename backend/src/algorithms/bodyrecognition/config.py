@@ -20,8 +20,11 @@ class BodyRecognitionConfig:
     - pose_enabled：是否启用上半身肢体动作检测；
     - pose_interval：OpenPose 隔帧检测间隔（每 N 帧推理一次）；
     - pose_device：OpenPose 推理设备（auto/cpu/cuda）；
-    - pose_lean_threshold：身体侧倾角绝对值阈值（度），超过即视为打瞌睡侧倾；
-    - pose_fatigue_seconds：侧倾持续超过该秒数即判定为肢体疲劳。
+    - pose_lean_threshold：侧倾角相对自身坐姿基线的偏移阈值（度）；
+    - pose_lean_exit_ratio：退出阈值比例（迟滞），偏移回落到该比例以下才解除；
+    - pose_fatigue_seconds：侧倾持续超过该秒数即判定为肢体疲劳；
+    - pose_baseline_updates：启动后用于学习坐姿基线的样本数；
+    - pose_baseline_alpha：坐姿基线的 EMA 平滑系数。
     """
 
     predictor_path: str = str(DEFAULT_FACE_PREDICTOR)
@@ -32,7 +35,10 @@ class BodyRecognitionConfig:
     pose_interval: int = 5
     pose_device: str = "auto"
     pose_lean_threshold: float = 15.0
+    pose_lean_exit_ratio: float = 0.66
     pose_fatigue_seconds: float = 2.0
+    pose_baseline_updates: int = 10
+    pose_baseline_alpha: float = 0.2
 
     def __post_init__(self) -> None:
         """对关键参数做轻量校验，尽早暴露非法配置。"""
@@ -48,3 +54,9 @@ class BodyRecognitionConfig:
             raise ValueError("pose_lean_threshold 必须 > 0")
         if self.pose_fatigue_seconds <= 0.0:
             raise ValueError("pose_fatigue_seconds 必须 > 0")
+        if not 0.0 < self.pose_lean_exit_ratio < 1.0:
+            raise ValueError("pose_lean_exit_ratio 必须在 (0, 1) 之间")
+        if not 0.0 < self.pose_baseline_alpha <= 1.0:
+            raise ValueError("pose_baseline_alpha 必须在 (0, 1] 之间")
+        if self.pose_baseline_updates < 0:
+            raise ValueError("pose_baseline_updates 必须 >= 0")
