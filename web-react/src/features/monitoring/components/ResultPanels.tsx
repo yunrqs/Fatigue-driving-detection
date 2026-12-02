@@ -1,7 +1,12 @@
 import { useState } from 'react';
 import type { AnalysisResult, ChartPoint, DriverEvent, Emotion, FatigueAssessment, FatigueLevel } from '../types';
-import { formatDuration } from '../fatigueScoring';
+import {
+  DISTRACTION_CAUTION_THRESHOLD,
+  DISTRACTION_DANGER_THRESHOLD,
+  formatDuration,
+} from '../fatigueScoring';
 import EarChart from './EarChart';
+import GazeHeatmap from './GazeHeatmap';
 import AttentionPanel from './AttentionPanel';
 import FatiguePanel from '../../bodyrecognition/components/FatiguePanel';
 
@@ -36,13 +41,24 @@ function scoreTier(score: number | null): 'low' | 'mid' | 'high' {
 interface Props {
   result: AnalysisResult | null;
   history: ChartPoint[];
-  gazeDrowsy?: boolean;
+  gazeHeatmapCounts: number[];
+  distractionProbability: number | null;
+  attentionEnabled: boolean;
   assessment: FatigueAssessment | null;
   events: DriverEvent[];
   driveSeconds: number;
 }
 
-export default function ResultPanels({ result, history, gazeDrowsy = false, assessment, events, driveSeconds }: Props) {
+export default function ResultPanels({
+  result,
+  history,
+  gazeHeatmapCounts,
+  distractionProbability,
+  attentionEnabled,
+  assessment,
+  events,
+  driveSeconds,
+}: Props) {
   const emotion = result?.emotion;
   const meta = emotion ? emotionMeta[emotion] : null;
 
@@ -50,16 +66,27 @@ export default function ResultPanels({ result, history, gazeDrowsy = false, asse
     ? `${(result.emotion_confidence * 100).toFixed(1)}%`
     : '—';
 
-  const isFatigued = (result?.is_fatigued ?? false) || gazeDrowsy;
+  const probability = distractionProbability;
+  const highDistraction = probability != null && probability >= DISTRACTION_DANGER_THRESHOLD;
+  const distractionWarning = probability != null
+    && probability >= DISTRACTION_CAUTION_THRESHOLD
+    && probability < DISTRACTION_DANGER_THRESHOLD;
+  const distracted = highDistraction;
+  const isFatigued = (result?.is_fatigued ?? false) || (assessment?.level ?? 'none') !== 'none';
   const signals = [
     { key: 'eye', label: '闭眼', active: result?.eye_drowsy ?? false },
     { key: 'yawn', label: '打哈欠/肢体', active: result?.is_drowsy ?? false },
     { key: 'emotion', label: '情绪', active: result?.emotion_drowsy ?? false },
-    { key: 'gaze', label: '视线', active: (result?.gaze_drowsy ?? false) || gazeDrowsy },
+    { key: 'distraction', label: '分心', active: distracted },
   ];
 
   const score = assessment?.score ?? null;
   const level = assessment?.level ?? 'none';
+  const fatigueDanger = !highDistraction && assessment?.driverRiskLevel === 'danger';
+  const verdictDanger = highDistraction || fatigueDanger;
+  const verdictCaution = !verdictDanger
+    && (distractionWarning || assessment?.driverRiskLevel === 'caution');
+  const gazePointCount = gazeHeatmapCounts.reduce((total, count) => total + count, 0);
 
   // 时间线默认折叠，只展示最近几条；超过阈值时提供展开/收起。
   const [timelineExpanded, setTimelineExpanded] = useState(false);
@@ -72,11 +99,11 @@ export default function ResultPanels({ result, history, gazeDrowsy = false, asse
           <div><h2>疲劳判定</h2></div>
           <span className="model-tag">多信号融合</span>
         </div>
-        <div className={`verdict-banner${isFatigued ? ' fatigued' : ''}`}>
-          <span className="verdict-mark">{isFatigued ? '!' : '✓'}</span>
+        <div className={`verdict-banner${verdictDanger ? ' danger' : verdictCaution ? ' caution' : ''}`}>
+          <span className="verdict-mark">{verdictDanger || verdictCaution ? '!' : '✓'}</span>
           <div>
-            <strong>{isFatigued ? '疑似疲劳驾驶' : '状态正常'}</strong>
-            <p>{result ? (isFatigued ? '检测到疲劳信号，请及时休息。' : '未检测到明显疲劳信号。') : '开启识别后显示判定结果'}</p>
+            <strong>{highDistraction ? '认知分心' : fatigueDanger ? '疑似疲劳驾驶' : distractionWarning ? '分心风险提示' : isFatigued ? '疑似疲劳驾驶' : distracted ? '视线持续偏离' : verdictCaution ? '低风险提示' : '状态正常'}</strong>
+            <p>{result ? (highDistraction ? 'EyeCue 分心风险达到 40%，请勿走神。' : fatigueDanger ? '检测到疲劳信号，请及时休息。' : distractionWarning ? '请专心驾驶。' : isFatigued ? '检测到疲劳信号，请及时休息。' : distracted ? '视线离开中央区域已持续一段时间。' : verdictCaution ? '未检测到明显异常，请继续保持专注。' : '未检测到明显疲劳或分心信号。') : '开启识别后显示判定结果'}</p>
           </div>
         </div>
         <div className="verdict-metrics">
@@ -92,7 +119,12 @@ export default function ResultPanels({ result, history, gazeDrowsy = false, asse
             <span>连续驾驶</span>
             <b>{formatDuration(driveSeconds)}</b>
           </div>
+          <div className="vmetric">
+            <span title="基于规则的 0–100 风险分值，尚未经过标注数据集的概率校准">分心风险分值</span>
+            <b>{probability == null ? '—' : `${probability.toFixed(0)}%`}</b>
+          </div>
         </div>
+        <p className="risk-score-note">分心风险分值为启发式估算，仅供驾驶辅助参考，不是统计学概率或医学诊断。</p>
         <div className="verdict-signals">
           {signals.map((signal) => (
             <span key={signal.key} className={`signal-chip${signal.active ? ' active' : ''}`}>{signal.label}</span>
@@ -169,7 +201,17 @@ export default function ResultPanels({ result, history, gazeDrowsy = false, asse
 
       <FatiguePanel status={result} />
 
-      <AttentionPanel result={result} />
+      {attentionEnabled && <AttentionPanel result={result} />}
+
+      <article className="panel gaze-heatmap-panel">
+        <div className="panel-heading">
+          <div><h2>视线热区图</h2></div>
+          <span className="model-tag">{gazePointCount} 个落点</span>
+        </div>
+        {gazePointCount ? <GazeHeatmap counts={gazeHeatmapCounts} pointCount={gazePointCount} /> : (
+          <p className="timeline-empty">完成视线校准并开始监测后显示落点分布。</p>
+        )}
+      </article>
 
       <article className="panel timeline-panel">
         <div className="panel-heading">

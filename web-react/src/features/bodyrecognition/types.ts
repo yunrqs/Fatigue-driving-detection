@@ -4,6 +4,8 @@
 export interface BodyPoseStatus {
   person_detected: boolean;
   nose: [number, number] | null;
+  left_ear: [number, number] | null;
+  right_ear: [number, number] | null;
   neck: [number, number] | null;
   left_shoulder: [number, number] | null;
   right_shoulder: [number, number] | null;
@@ -32,6 +34,7 @@ export interface FatigueStatus {
   is_fatigued: boolean;
   eye_drowsy: boolean;
   emotion_drowsy: boolean;
-  gaze_drowsy: boolean;
+  attention_drowsy: boolean;
+  fatigue_fusion_score: number;
   pose: BodyPoseStatus | null;
 }

@@ -58,8 +58,9 @@ MWDET 数据训练 `focused / not_focused` 二分类器，并保留 PAFE 视频�
 ```
 
 在线监测和离线训练共享算法，网页仍未接入 MWDET 走神分类器。
-视线预测由 `features/gaze` 在浏览器内独立运行，与情绪/眨眼功能共用摄像头；
-其模型资源随前端构建发布。使用方式见 [视线预测说明](docs/specifications/gaze-prediction.md)。
+视线预测使用后端部署的 GazeFollower，与情绪、眨眼和可选肢体检测共用摄像头帧；
+驾驶视频场景进一步将同步注视点交给 EyeCue checkpoint 进行分心预测。
+使用方式见 [视线预测说明](docs/specifications/gaze-prediction.md)。
 详见 [架构说明](docs/architecture.md)。
 
 ## 驾驶视频注视点叠加与分心预测（EyeCue + GazeFollower）
@@ -80,6 +81,11 @@ Get-Item .\driver-gaze-demo\EyeCue\checkpoints\best_model.pth | Select-Object Na
 
 完整安装、摄像头校准和驾驶视频预测步骤见演示目录的
 [README](driver-gaze-demo/README.md)。
+网页监测器的「开始驾驶」会进入全屏，自动启动 GazeFollower 视线校准；校准完成后播放
+`TrafficGaze_12_432-831.mp4` 并运行驾驶员视线、情绪和肢体分析。EyeCue 使用同一视频帧及
+GazeFollower 注视点进行分心预测；概率严格大于 60% 时判定为分心并语音提示“请专心驾驶”，
+HUD 仅显示“请勿走神”。按 Esc 可退出全屏并停止驾驶监测。驾驶流程需要旁边 `eyecue.code`
+项目中的 EyeCue Python 环境、推理脚本、checkpoint 和演示视频。
 
 ## 2. 方法与论文对应关系
 
@@ -138,9 +144,11 @@ weighted-F1、逐类指标和混淆矩阵。
 访问 http://127.0.0.1:5173 。先构建前端也可直接由 8001 端口的 FastAPI 托管。
 安装、现有虚拟环境复用与测试见 [开发文档](docs/development.md)，构建托管见 [部署文档](docs/deployment.md)。
 
-新增独立「视线预测」面板：开启摄像头后可单独启动，完成 16 点校准及 5 点
-误差验证后显示网页区域内的注视落点。与情绪/眨眼分析共用摄像头，不控制鼠标。
-使用方法、坐标定义及部署说明见 [视线预测说明](docs/specifications/gaze-prediction.md)。
+新增「视线预测」面板：驾驶时由「开始驾驶」自动触发 GazeFollower 校准，完成后输出归一化
+注视落点并用于 EyeCue 驾驶视频分心预测。疲劳判定与分心判定独立；疲劳由注意力、眼部/肢体
+和情绪信号加权融合。驾驶视频播放期间按 Esc 可退出并停止监测。
+OpenPose 可选检测到持续超过 5 秒的疑似打电话手势并触发 HUD/语音告警；姿态关键点
+不能确认手中确有手机。使用方法、坐标定义及部署说明见 [视线预测说明](docs/specifications/gaze-prediction.md)。
 
 ## 5. MWDET：可直接复现的真实数据实验
 

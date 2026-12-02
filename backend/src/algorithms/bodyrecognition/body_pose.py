@@ -31,6 +31,8 @@ from backend.src.algorithms.bodyrecognition.types import BodyPoseResult
 # 11=L-hip  12=L-knee  13=L-ankle  14=R-eye  15=L-eye  16=R-ear  17=L-ear
 KEYPOINT = {
     "nose": 0,
+    "right_ear": 16,
+    "left_ear": 17,
     "neck": 1,
     "right_shoulder": 2,
     "right_elbow": 3,
@@ -430,6 +432,8 @@ class BodyPoseDetector:
             return [float(candidate[cid][0]), float(candidate[cid][1])]
 
         nose = point("nose")
+        left_ear = point("left_ear")
+        right_ear = point("right_ear")
         neck = point("neck")
         left_shoulder = point("left_shoulder")
         right_shoulder = point("right_shoulder")
@@ -477,6 +481,8 @@ class BodyPoseDetector:
         return BodyPoseResult(
             person_detected=True,
             nose=nose,
+            left_ear=left_ear,
+            right_ear=right_ear,
             neck=neck,
             left_shoulder=left_shoulder,
             right_shoulder=right_shoulder,

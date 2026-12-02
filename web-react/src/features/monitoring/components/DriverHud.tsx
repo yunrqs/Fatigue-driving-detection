@@ -1,5 +1,11 @@
 import type { FatigueAssessment } from '../types';
-import { formatDuration, LONG_DRIVE_SECONDS } from '../fatigueScoring';
+import {
+  DISTRACTION_CAUTION_THRESHOLD,
+  DISTRACTION_DANGER_THRESHOLD,
+  formatDuration,
+  LONG_DRIVE_SECONDS,
+  SAFE_SCORE_THRESHOLD,
+} from '../fatigueScoring';
 
 /**
  * 摄像头页的「驾驶 HUD」：为真实驾驶场景设计的一眼反馈层。
@@ -11,7 +17,8 @@ import { formatDuration, LONG_DRIVE_SECONDS } from '../fatigueScoring';
  */
 interface DriverHudProps {
   assessment: FatigueAssessment | null;
-  distracted: boolean;
+  distractionProbability: number | null;
+  phoneCallDetected: boolean;
   faceDetected: boolean;
   driveSeconds: number;
   analyzing: boolean;
@@ -28,34 +35,72 @@ interface HudView {
 }
 
 function deriveHud(props: DriverHudProps): HudView {
-  const { assessment, distracted, faceDetected, driveSeconds, analyzing } = props;
+  const { assessment, distractionProbability, phoneCallDetected, faceDetected, driveSeconds, analyzing } = props;
   if (!analyzing) {
     return { level: 'idle', title: '待启动', instruction: '开始识别后实时监测', reasons: [], score: null };
   }
 
   const level = assessment?.level ?? 'none';
+  const highDistraction = distractionProbability != null
+    && distractionProbability >= DISTRACTION_DANGER_THRESHOLD;
+  const distractionWarning = distractionProbability != null
+    && distractionProbability >= DISTRACTION_CAUTION_THRESHOLD
+    && distractionProbability < DISTRACTION_DANGER_THRESHOLD;
 
-  if (level === 'severe' || level === 'moderate') {
+  if (phoneCallDetected) {
+    return {
+      level: 'danger',
+      title: '检测到疑似打电话动作',
+      instruction: '请勿驾驶时打电话',
+      reasons: [],
+      score: assessment?.score ?? null,
+    };
+  }
+
+  if (highDistraction) {
+    return {
+      level: 'danger',
+      title: '认知分心',
+      instruction: '请勿走神',
+      reasons: [],
+      score: assessment?.score ?? null,
+    };
+  }
+  if (level === 'moderate' || level === 'severe') {
     return {
       level: 'danger',
       title: '疲劳驾驶',
       instruction: '请立即靠边停车休息',
-      reasons: assessment?.activeSignals ?? [],
+      reasons: assessment?.activeSignals.filter((signal) => signal !== '分心风险' && signal !== '认知分心' && signal !== '视线偏离') ?? [],
       score: assessment?.score ?? null,
     };
   }
-  if (level === 'mild') {
+  if (distractionWarning) {
     return {
       level: 'caution',
-      title: '轻度疲劳',
-      instruction: '请保持专注，注意休息',
-      reasons: assessment?.activeSignals ?? [],
+      title: '分心风险提示',
+      instruction: '请专心驾驶',
+      reasons: [],
       score: assessment?.score ?? null,
     };
   }
-
-  if (distracted) {
-    return { level: 'caution', title: '注意力分散', instruction: '请集中注意力，注视前方', reasons: ['分心'], score: assessment?.score ?? null };
+  if (assessment && assessment.score < SAFE_SCORE_THRESHOLD && faceDetected) {
+    return {
+      level: 'safe',
+      title: '暂未发现疲劳现象',
+      instruction: '请继续保持专注',
+      reasons: [],
+      score: assessment.score,
+    };
+  }
+  if (assessment && (level === 'mild' || assessment.score >= SAFE_SCORE_THRESHOLD)) {
+    return {
+      level: 'caution',
+      title: level === 'mild' ? '轻度疲劳' : '注意驾驶状态',
+      instruction: level === 'mild' ? '请保持专注，注意休息' : '请保持专注，注视前方',
+      reasons: assessment.activeSignals.filter((signal) => signal !== '分心风险' && signal !== '认知分心' && signal !== '视线偏离'),
+      score: assessment.score,
+    };
   }
   if (!faceDetected) {
     return { level: 'caution', title: '未检测到人脸', instruction: '请正对摄像头', reasons: [], score: assessment?.score ?? null };
@@ -68,6 +113,13 @@ function deriveHud(props: DriverHudProps): HudView {
 }
 
 export default function DriverHud(props: DriverHudProps) {
+  if (props.distractionProbability != null
+    && props.distractionProbability >= DISTRACTION_DANGER_THRESHOLD) {
+    return <div className="driver-hud is-danger is-distraction-only" role="status" aria-live="assertive">
+      <strong>请勿走神</strong>
+    </div>;
+  }
+
   const hud = deriveHud(props);
   const ariaLabel = hud.reasons.length > 0 ? `触发信号：${hud.reasons.join('、')}` : hud.title;
 

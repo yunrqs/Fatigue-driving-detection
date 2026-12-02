@@ -6,6 +6,7 @@ export type Emotion = 'angry' | 'disgust' | 'fear' | 'happy' | 'sad' | 'surprise
 export interface HealthResponse {
   ok: boolean;
   ready: boolean;
+  api_contract?: string;
 }
 
 /** 后端注意力融合层的三态判定；`unknown` 并非「出错」，而是证据不足。 */
@@ -70,7 +71,76 @@ export interface AnalysisResult extends FatigueStatus {
   /** 首个分析窗口产出前后端显式返回 null，键本身一定存在。 */
   attention: AttentionResult | null;
   /** 旧版后端可能整键缺失，因此可选；缺失时整个注意力面板不渲染。 */
-  attention_calibration?: AttentionCalibration;
+  attention_calibration?: AttentionCalibration | null;
+  gaze: BackendGazeResult;
+  distraction_probability: number | null;
+  distracted: boolean;
+  distraction: DistractionAssessment;
+  phone_call_detection_available: boolean;
+  phone_call_detected: boolean;
+  phone_call_duration_seconds: number;
+}
+
+export interface GazeCalibrationTarget {
+  x: number;
+  y: number;
+  index: number;
+  total: number;
+  progress: number;
+}
+
+export interface BackendGazeResult {
+  status: 'tracking' | 'uncalibrated' | 'face_missing' | 'unavailable';
+  face_detected: boolean;
+  calibrated: boolean;
+  normalized_x: number | null;
+  normalized_y: number | null;
+  fps: number;
+  calibration_target: GazeCalibrationTarget | null;
+}
+
+export interface GazeCalibrationFitPoint {
+  index: number;
+  target_x: number;
+  target_y: number;
+  predicted_x: number;
+  predicted_y: number;
+}
+
+export interface GazeCalibrationFit {
+  mean_error: number;
+  points: GazeCalibrationFitPoint[];
+}
+
+export interface DistractionAssessment {
+  available: boolean;
+  probability: number | null;
+  distracted: boolean;
+  gaze_outside: boolean;
+  gaze_deviation_seconds: number;
+  gaze_outside_ratio: number;
+  fixation_stagnation: boolean;
+  head_pose_score: number;
+  attention_state: AttentionState;
+}
+
+export interface EyeCueSessionInfo {
+  ok: boolean;
+  fps: number;
+  frame_count: number;
+  width: number;
+  height: number;
+}
+
+export interface EyeCuePredictionRequest {
+  frame_indices: number[];
+  gaze_points: [number, number][];
+}
+
+export interface EyeCuePrediction {
+  probability: number;
+  start_frame: number;
+  end_frame: number;
 }
 
 export interface ChartPoint {
@@ -101,6 +171,9 @@ export interface FatigueAssessment {
   level: FatigueLevel;
   activeSignals: string[];
   emotionScore: number;
+  distractionProbability: number | null;
+  distracted: boolean;
+  driverRiskLevel: 'safe' | 'caution' | 'danger';
 }
 
 /** 一次行程结束后的总结报告。 */
@@ -109,5 +182,7 @@ export interface TripSummary {
   endedAt: string;
   durationSeconds: number;
   fatigueEventCount: number;
+  distractionEventCount: number;
+  averageDistractionProbability: number | null;
   maxLevel: FatigueLevel;
 }

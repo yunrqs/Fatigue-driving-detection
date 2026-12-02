@@ -14,6 +14,8 @@ class BodyPoseResult:
 
     person_detected: bool = False
     nose: Optional[List[float]] = None
+    left_ear: Optional[List[float]] = None
+    right_ear: Optional[List[float]] = None
     neck: Optional[List[float]] = None
     left_shoulder: Optional[List[float]] = None
     right_shoulder: Optional[List[float]] = None

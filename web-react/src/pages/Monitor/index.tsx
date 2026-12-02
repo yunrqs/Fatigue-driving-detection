@@ -10,28 +10,24 @@ import type {
   AnalysisResult, ChartPoint, DriverEvent, Emotion, FatigueAssessment, FatigueLevel,
   Sensitivity, TripSummary,
 } from '../../features/monitoring/types';
-import { RiskLeveler, SENSITIVITY_CONFIG } from '../../features/monitoring/fatigueScoring';
+import {
+  DISTRACTION_DANGER_THRESHOLD,
+  RiskLeveler,
+  SENSITIVITY_CONFIG,
+} from '../../features/monitoring/fatigueScoring';
 import { playAlarm, playChime, primeAudio, speak } from '../../features/monitoring/alerts';
 import GazePanel from '../../features/gaze/components/GazePanel';
 import { useGazePrediction } from '../../features/gaze/hooks/useGazePrediction';
 import type { BodyPoseStatus } from '../../features/bodyrecognition/types';
-import type { GazePoint } from '../../features/gaze/types';
-
-// 屏幕中央注视区：视线落点在该矩形内视为「注视前方/看屏」，落到区域外（含屏幕外）
-// 并持续一段时间即视为视线疲劳。判定时长由灵敏度档位决定（见 SENSITIVITY_CONFIG）。
-const GAZE_REGION = { xMin: 0.2, xMax: 0.8, yMin: 0.2, yMax: 0.8 };
+import {
+  GAZE_HEATMAP_CELL_COUNT, gazeHeatmapCellIndex,
+} from '../../features/monitoring/components/GazeHeatmap';
 
 // 情绪中文标签，供摄像头画面人脸框叠加显示（与 ResultPanels 的情绪映射一致）。
 const EMOTION_LABEL: Record<Emotion, string> = {
   angry: '愤怒', disgust: '厌恶', fear: '恐惧', happy: '愉悦',
   sad: '悲伤', surprise: '惊讶', neutral: '中性',
 };
-
-function inGazeRegion(point: GazePoint | null): boolean {
-  if (!point || !point.inViewport) return false;
-  return point.normalizedX >= GAZE_REGION.xMin && point.normalizedX <= GAZE_REGION.xMax
-    && point.normalizedY >= GAZE_REGION.yMin && point.normalizedY <= GAZE_REGION.yMax;
-}
 
 // 上传到后端的帧做了水平镜像（captureVideo 内 scale(-1,1)），OpenPose 返回的
 // left/right 与用户真实左右相反；这里交换左右字段让面板数据与真实肢体一致。
@@ -40,6 +36,8 @@ function alignPoseSides(pose: BodyPoseStatus | null): BodyPoseStatus | null {
   if (!pose) return pose;
   return {
     ...pose,
+    left_ear: pose.right_ear,
+    right_ear: pose.left_ear,
     left_shoulder: pose.right_shoulder,
     right_shoulder: pose.left_shoulder,
     left_elbow: pose.right_elbow,
@@ -57,6 +55,31 @@ function alignPoseSides(pose: BodyPoseStatus | null): BodyPoseStatus | null {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : '操作失败，请重试';
+}
+
+function mapGazeToEyeCuePoint(
+  normalizedX: number,
+  normalizedY: number,
+  video: HTMLVideoElement,
+  frameWidth: number,
+  frameHeight: number,
+): [number, number] | null {
+  if (!video.videoWidth || !video.videoHeight) return null;
+  const rect = video.getBoundingClientRect();
+  const scale = Math.min(rect.width / video.videoWidth, rect.height / video.videoHeight);
+  const contentWidth = video.videoWidth * scale;
+  const contentHeight = video.videoHeight * scale;
+  const left = rect.left + (rect.width - contentWidth) / 2;
+  const top = rect.top + (rect.height - contentHeight) / 2;
+  const gazeX = normalizedX * window.innerWidth;
+  const gazeY = normalizedY * window.innerHeight;
+  if (gazeX < left || gazeY < top || gazeX >= left + contentWidth || gazeY >= top + contentHeight) {
+    return null;
+  }
+  return [
+    ((gazeX - left) / contentWidth) * frameWidth,
+    ((gazeY - top) / contentHeight) * frameHeight,
+  ];
 }
 
 // OpenPose 上半身关键点名称，与后端 BodyPoseResult 字段保持一致。
@@ -114,6 +137,10 @@ export default function App() {
   const [cameraLoading, setCameraLoading] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
+  const [gazeSessionActive, setGazeSessionActive] = useState(false);
+  const [driving, setDriving] = useState(false);
+  const [driveStarting, setDriveStarting] = useState(false);
+  const [driveCalibrationStarted, setDriveCalibrationStarted] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [service, setService] = useState({ online: false, text: '服务检查中' });
   const [clock, setClock] = useState(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
@@ -136,12 +163,17 @@ export default function App() {
   const [driveSeconds, setDriveSeconds] = useState(0);
   const [events, setEvents] = useState<DriverEvent[]>([]);
   const [tripSummary, setTripSummary] = useState<TripSummary | null>(null);
+  const [eyeCueProbability, setEyeCueProbability] = useState<number | null>(null);
 
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const gaze = useGazePrediction(videoRef, cameraOn);
-  const [gazeDrowsy, setGazeDrowsy] = useState(false);
-  const gazeOutsideSinceRef = useRef<number | null>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement>(null);
+  const driveVideoRef = useRef<HTMLVideoElement>(null);
+  const gazeSessionActiveRef = useRef(false);
+  const gaze = useGazePrediction(cameraOn, analyzing, gazeSessionActive);
+  const [gazeHeatmapCounts, setGazeHeatmapCounts] = useState<number[]>(
+    () => Array(GAZE_HEATMAP_CELL_COUNT).fill(0),
+  );
   const overlayRef = useRef<HTMLCanvasElement>(null);
+  const facePreviewRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const mountedRef = useRef(true);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -149,9 +181,7 @@ export default function App() {
   // 每次停止时更新编号，旧请求返回后发现编号不同，就不再更新页面。
   const runIdRef = useRef(0);
 
-  // 帧循环里读这些值用 ref（避免旧闭包读到过期的 state）：gazeDrowsy 由独立 effect 维护、
-  // sensitivity / muted 由用户在侧栏切换，都不可能通过调整帧循环依赖来可靠同步。
-  const gazeDrowsyRef = useRef(false);
+  // 帧循环里读这些值用 ref，避免异步分析闭包读到过期的行程统计。
   const mutedRef = useRef(false);
   const sensitivityRef = useRef<Sensitivity>('standard');
   const riskLevelerRef = useRef(new RiskLeveler());
@@ -159,35 +189,28 @@ export default function App() {
   const lastModerateAlarmAtRef = useRef<number>(-Infinity);
   const lastSevereAlarmAtRef = useRef<number>(-Infinity);
   const lastFatigueLevelRef = useRef<FatigueLevel>('none');
-  const lastAttentionStateRef = useRef<'deliberate_mw' | 'spontaneous_mw' | null>(null);
+  const lastDriverRiskRef = useRef<'safe' | 'caution' | 'danger'>('safe');
+  const lastHighDistractionRef = useRef(false);
+  const lastPhoneCallRef = useRef(false);
+  const distractionEventCountRef = useRef(0);
+  const distractionProbabilitySumRef = useRef(0);
+  const distractionProbabilityCountRef = useRef(0);
   const tripStartedAtRef = useRef<number | null>(null);
   const eventIdRef = useRef(0);
+  const driveSessionActiveRef = useRef(false);
+  const driveStartIdRef = useRef(0);
+  const fullAnalysisReadyRef = useRef(false);
+  const eyeCueSessionStartedRef = useRef(false);
+  const eyeCueStopPromiseRef = useRef<Promise<void> | null>(null);
+  const eyeCueProbabilityRef = useRef<number | null>(null);
+  const eyeCueMetadataRef = useRef<{ fps: number; frame_count: number; width: number; height: number } | null>(null);
+  const eyeCueWindowRef = useRef<Array<{ frameIndex: number; point: [number, number] }>>([]);
+  const lastEyeCueSubmittedFrameRef = useRef(-1);
+  const lastEyeCueResultFrameRef = useRef(-1);
+  const distractionProbability = driving ? eyeCueProbability : null;
 
   useEffect(() => { mutedRef.current = muted; }, [muted]);
   useEffect(() => { sensitivityRef.current = sensitivity; }, [sensitivity]);
-
-  // 视线疲劳：视线落点持续位于「屏幕中央注视区」之外（含屏幕外）达到时长阈值后置位。
-  useEffect(() => {
-    const point = gaze.frame.point;
-    const active = gaze.status === 'running' && gaze.calibrated;
-    const thresholdSeconds = SENSITIVITY_CONFIG[sensitivity].gazeOutsideSeconds;
-    if (!active || !point) {
-      gazeOutsideSinceRef.current = null;
-      gazeDrowsyRef.current = false;
-      setGazeDrowsy(false);
-      return;
-    }
-    if (!inGazeRegion(point)) {
-      if (gazeOutsideSinceRef.current === null) gazeOutsideSinceRef.current = performance.now();
-      const drowsy = performance.now() - gazeOutsideSinceRef.current >= thresholdSeconds * 1000;
-      gazeDrowsyRef.current = drowsy;
-      setGazeDrowsy(drowsy);
-    } else {
-      gazeOutsideSinceRef.current = null;
-      gazeDrowsyRef.current = false;
-      setGazeDrowsy(false);
-    }
-  }, [gaze.frame.point, gaze.calibrated, gaze.status, sensitivity]);
 
   // 连续驾驶时长：以一次行程开始时刻为起点每秒推进，结束监测或重置统计时清零。
   useEffect(() => {
@@ -209,45 +232,45 @@ export default function App() {
     setEvents((previous) => [entry, ...previous].slice(0, 100));
   }
 
-  // 疲劳等级跃迁 / 走神触发时记录事件并声光提醒；用 ref 去重，避免每帧重复播报。
-  // 声音策略：mild 只做 HUD 变色提示不响声音；moderate/severe 分别带节流与冷却，避免连报打扰。
+  // 疲劳事件只在等级跃迁时记录；分心事件在 EyeCue 预测结果到达时记录。
   useEffect(() => {
     const level = fatigueAssessment?.level ?? 'none';
+    const previousLevel = lastFatigueLevelRef.current;
+    const fatigueEscalated = LEVEL_RANK[level] > LEVEL_RANK[previousLevel];
     if (level !== lastFatigueLevelRef.current) {
       if (level !== 'none') {
         const label = level === 'severe' ? '重度疲劳' : level === 'moderate' ? '中度疲劳' : '轻度疲劳';
         addEvent(level as DriverEvent['kind'], label);
-        if (!mutedRef.current) {
-          const nowMs = performance.now();
-          const config = SENSITIVITY_CONFIG[sensitivityRef.current];
-          if (level === 'severe') {
-            if (nowMs - lastSevereAlarmAtRef.current >= config.severeCooldownSec * 1000) {
-              lastSevereAlarmAtRef.current = nowMs;
-              playAlarm();
-              speak('检测到疲劳驾驶，请立即靠边停车休息');
-            }
-          } else if (level === 'moderate') {
-            if (nowMs - lastModerateAlarmAtRef.current >= config.moderateCooldownSec * 1000) {
-              lastModerateAlarmAtRef.current = nowMs;
-              playChime();
-              speak('请注意休息，保持专注');
-            }
-          }
-        }
       }
       lastFatigueLevelRef.current = level;
     }
-    const attention = result?.attention?.state;
-    if (attention === 'deliberate_mw' || attention === 'spontaneous_mw') {
-      if (lastAttentionStateRef.current !== attention) {
-        addEvent('distract', '注意力分散');
-        if (!mutedRef.current) playChime();
-        lastAttentionStateRef.current = attention;
-      }
-    } else {
-      lastAttentionStateRef.current = null;
+    const highDistraction = driving
+      && (distractionProbability ?? 0) >= DISTRACTION_DANGER_THRESHOLD;
+
+    const phoneCallDetected = result?.phone_call_detected ?? false;
+    const phoneCallStarted = phoneCallDetected && !lastPhoneCallRef.current;
+    if (phoneCallStarted && !mutedRef.current) {
+      playAlarm();
+      if (!highDistraction) speak('请勿驾驶时打电话');
     }
-  }, [fatigueAssessment, result]);
+
+    const risk = fatigueAssessment?.driverRiskLevel ?? 'safe';
+    const riskEscalated = risk !== lastDriverRiskRef.current || (risk === 'danger' && fatigueEscalated);
+    if (riskEscalated && !mutedRef.current && !phoneCallDetected) {
+      const nowMs = performance.now();
+      const config = SENSITIVITY_CONFIG[sensitivityRef.current];
+      if (risk === 'caution' && nowMs - lastModerateAlarmAtRef.current >= config.moderateCooldownSec * 1000) {
+        lastModerateAlarmAtRef.current = nowMs;
+        playChime();
+      } else if (risk === 'danger' && nowMs - lastSevereAlarmAtRef.current >= config.severeCooldownSec * 1000) {
+        lastSevereAlarmAtRef.current = nowMs;
+        playAlarm();
+        if (!highDistraction) speak('检测到疲劳驾驶，请立即靠边停车休息');
+      }
+    }
+    lastDriverRiskRef.current = risk;
+    lastPhoneCallRef.current = phoneCallDetected;
+  }, [driving, fatigueAssessment, result, distractionProbability]);
 
   function notify(message: string, error = false) {
     if (!mountedRef.current) return;
@@ -262,7 +285,15 @@ export default function App() {
     async function refreshHealth() {
       try {
         const health = await api.checkHealth();
-        if (!cancelled) setService({ online: true, text: health.ready ? '识别服务就绪' : '服务在线 · 模型待加载' });
+        const compatible = health.ok && api.isBackendCompatible(health);
+        if (!cancelled) {
+          setService({
+            online: compatible,
+            text: compatible
+              ? health.ready ? '识别服务就绪' : '服务在线 · 模型待加载'
+              : '后端版本不匹配 · 需重启',
+          });
+        }
       } catch {
         if (!cancelled) setService({ online: false, text: '识别服务离线' });
       }
@@ -279,19 +310,88 @@ export default function App() {
       clearTimeout(toastTimerRef.current);
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
+      if (gazeSessionActiveRef.current) {
+        void api.cancelGazeCalibration().catch(() => undefined);
+        gazeSessionActiveRef.current = false;
+      }
+      if (driveVideoRef.current) driveVideoRef.current.pause();
     };
   }, []);
 
   function clearOverlay() {
     const canvas = overlayRef.current;
     if (canvas) canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
+    const faceCanvas = facePreviewRef.current;
+    if (faceCanvas) faceCanvas.getContext('2d')?.clearRect(0, 0, faceCanvas.width, faceCanvas.height);
   }
 
   function pauseAnalysis() {
+    const stopEyeCue = eyeCueSessionStartedRef.current;
+    eyeCueSessionStartedRef.current = false;
+    driveStartIdRef.current += 1;
+    driveSessionActiveRef.current = false;
+    setDriveStarting(false);
+    setDriveCalibrationStarted(false);
+    eyeCueMetadataRef.current = null;
+    eyeCueWindowRef.current = [];
+    lastEyeCueSubmittedFrameRef.current = -1;
+    lastEyeCueResultFrameRef.current = -1;
+    eyeCueProbabilityRef.current = null;
+    setEyeCueProbability(null);
+    lastHighDistractionRef.current = false;
+    if (gazeSessionActiveRef.current) {
+      gazeSessionActiveRef.current = false;
+      setGazeSessionActive(false);
+      void api.cancelGazeCalibration().catch((error: unknown) => {
+        notify(`停止 GazeFollower 校准失败：${errorMessage(error)}`, true);
+      });
+    }
     runIdRef.current += 1;
     setAnalyzing(false);
+    setDriving(false);
+    driveVideoRef.current?.pause();
     setFps('0.0');
     clearOverlay();
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch((error: unknown) => {
+        notify(`退出全屏失败：${errorMessage(error)}`, true);
+      });
+    }
+    if (stopEyeCue) {
+      eyeCueStopPromiseRef.current = api.stopEyeCueSession().catch((error: unknown) => {
+        notify(`停止 EyeCue 失败：${errorMessage(error)}`, true);
+      });
+    }
+  }
+
+  async function openCamera() {
+    if (streamRef.current) return;
+    setCameraLoading(true);
+    try {
+      if (!navigator.mediaDevices) throw new Error('请通过 localhost、127.0.0.1 或 HTTPS 打开页面');
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false,
+      });
+      const video = cameraVideoRef.current;
+      if (!mountedRef.current || !video) {
+        stream.getTracks().forEach((track) => track.stop());
+        throw new Error('摄像头预览尚未就绪');
+      }
+      streamRef.current = stream;
+      video.srcObject = stream;
+      await playCamera(video);
+      if (!mountedRef.current) return;
+      setResolution(`${video.videoWidth}×${video.videoHeight}`);
+      setVideoAspectRatio(video.videoWidth / video.videoHeight);
+      setCameraOn(true);
+    } catch (error) {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      if (cameraVideoRef.current) cameraVideoRef.current.srcObject = null;
+      throw error;
+    } finally {
+      if (mountedRef.current) setCameraLoading(false);
+    }
   }
 
   async function toggleCamera() {
@@ -299,41 +399,21 @@ export default function App() {
       pauseAnalysis();
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
-      if (videoRef.current) videoRef.current.srcObject = null;
+      if (cameraVideoRef.current) cameraVideoRef.current.srcObject = null;
       setCameraOn(false);
       setResolution('—');
       return;
     }
-    setCameraLoading(true);
     try {
-      if (!navigator.mediaDevices) throw new Error('请通过 localhost、127.0.0.1 或 HTTPS 打开页面');
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false,
-      });
-      const video = videoRef.current;
-      if (!mountedRef.current || !video) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      streamRef.current = stream;
-      video.srcObject = stream;
-      await playCamera(video);
-      if (!mountedRef.current) return;
-      setResolution(`${video.videoWidth}×${video.videoHeight}`);
-      setCameraOn(true);
+      await openCamera();
       notify('摄像头已开启，画面只在本机处理。');
     } catch (error) {
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-      if (videoRef.current) videoRef.current.srcObject = null;
       notify(`无法开启摄像头：${errorMessage(error)}`, true);
-    } finally {
-      if (mountedRef.current) setCameraLoading(false);
     }
   }
 
-  async function startAnalysis() {
-    if (!streamRef.current || analyzing || modelLoading || resetting) return;
+  async function startAnalysis(): Promise<boolean> {
+    if (!streamRef.current || analyzing || modelLoading || resetting) return false;
     const runId = runIdRef.current;
     // 在用户手势内激活音频上下文，否则疲劳告警音会被浏览器静音策略拦截。
     primeAudio();
@@ -341,19 +421,245 @@ export default function App() {
     try {
       // 先等暂停前的请求结束，确保服务器不会同时处理两帧。
       await pendingFrameRef.current;
+      const health = await api.checkHealth();
+      if (!api.isBackendCompatible(health)) throw new Error(api.BACKEND_VERSION_ERROR);
       await api.startSession();
-      if (!mountedRef.current || runId !== runIdRef.current || !streamRef.current) return;
+      if (!mountedRef.current || runId !== runIdRef.current || !streamRef.current) return false;
+      fullAnalysisReadyRef.current = true;
       setService({ online: true, text: '识别服务就绪' });
       setAnalyzing(true);
       // 首次开始识别视为一次行程的起点；暂停后继续不重置时长。
       if (tripStartedAtRef.current == null) tripStartedAtRef.current = Date.now();
-      notify('情绪识别与眨眼检测已启动。');
+      notify('疲劳与注意力监测已启动；开始驾驶时会自动全屏校准视线。');
+      return true;
     } catch (error) {
       if (runId === runIdRef.current) notify(errorMessage(error), true);
+      return false;
     } finally {
       if (mountedRef.current) setModelLoading(false);
     }
   }
+
+  async function startGazeCalibrationSession(): Promise<boolean> {
+    if (gazeSessionActiveRef.current || resetting) return false;
+    const runId = runIdRef.current;
+    try {
+      await pendingFrameRef.current;
+      const health = await api.checkHealth();
+      if (!api.isBackendCompatible(health)) throw new Error(api.BACKEND_VERSION_ERROR);
+      await api.startGazeSession();
+      if (!mountedRef.current || runId !== runIdRef.current) return false;
+      gazeSessionActiveRef.current = true;
+      setGazeSessionActive(true);
+      setService({ online: true, text: 'GazeFollower 校准就绪' });
+      if (tripStartedAtRef.current == null) tripStartedAtRef.current = Date.now();
+      return true;
+    } catch (error) {
+      if (runId === runIdRef.current) notify(errorMessage(error), true);
+      return false;
+    }
+  }
+
+  async function startDriving() {
+    if (driving || driveStarting || cameraLoading || modelLoading || resetting) return;
+    const analysisWasActive = analyzing;
+    const browserCameraWasOn = cameraOn || streamRef.current !== null;
+    const driveStartId = ++driveStartIdRef.current;
+    primeAudio();
+    driveSessionActiveRef.current = true;
+    setDriveStarting(true);
+    eyeCueProbabilityRef.current = null;
+    setEyeCueProbability(null);
+    lastHighDistractionRef.current = false;
+    eyeCueWindowRef.current = [];
+    lastEyeCueSubmittedFrameRef.current = -1;
+    lastEyeCueResultFrameRef.current = -1;
+    let fullscreenRequest: Promise<void>;
+    try {
+      fullscreenRequest = document.fullscreenElement
+        ? Promise.resolve()
+        : document.documentElement.requestFullscreen();
+      await fullscreenRequest;
+      if (driveStartId !== driveStartIdRef.current) return;
+      if (analysisWasActive) {
+        runIdRef.current += 1;
+        setAnalyzing(false);
+        await pendingFrameRef.current;
+      }
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      if (cameraVideoRef.current) cameraVideoRef.current.srcObject = null;
+      setCameraOn(false);
+      if (driveStartId !== driveStartIdRef.current) return;
+      if (browserCameraWasOn) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      }
+      const analysisReady = await startGazeCalibrationSession();
+      if (!analysisReady) throw new Error('无法启动驾驶员分析');
+      if (driveStartId !== driveStartIdRef.current) return;
+      if (!await gaze.beginCalibration()) throw new Error('GazeFollower 视线校准无法启动');
+      if (driveStartId !== driveStartIdRef.current) {
+        await gaze.cancelCalibration();
+        return;
+      }
+      setDriveCalibrationStarted(true);
+      notify('正在全屏校准视线；完成后将自动播放驾驶视频。');
+    } catch (error) {
+      if (driveStartId !== driveStartIdRef.current) return;
+      driveSessionActiveRef.current = false;
+      setDriveStarting(false);
+      setDriveCalibrationStarted(false);
+      driveVideoRef.current?.pause();
+      eyeCueMetadataRef.current = null;
+      if (gazeSessionActiveRef.current) {
+        gazeSessionActiveRef.current = false;
+        setGazeSessionActive(false);
+        await api.cancelGazeCalibration().catch((stopError: unknown) => {
+          notify(`停止 GazeFollower 校准失败：${errorMessage(stopError)}`, true);
+        });
+      }
+      if (browserCameraWasOn) {
+        try {
+          await openCamera();
+          if (analysisWasActive) setAnalyzing(true);
+        } catch (cameraError) {
+          notify(`恢复摄像头失败：${errorMessage(cameraError)}`, true);
+        }
+      }
+      if (!analysisWasActive) pauseAnalysis();
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch((exitError: unknown) => {
+          notify(`退出全屏失败：${errorMessage(exitError)}`, true);
+        });
+      }
+      notify(`无法开始驾驶：${errorMessage(error)}`, true);
+    }
+  }
+
+  function stopDriving() {
+    setDriveStarting(false);
+    setDriveCalibrationStarted(false);
+    eyeCueMetadataRef.current = null;
+    eyeCueWindowRef.current = [];
+    setEyeCueProbability(null);
+    pauseAnalysis();
+    notify('驾驶模拟已停止。');
+  }
+
+  useEffect(() => {
+    if (!gazeSessionActive) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function pollGazeState() {
+      try {
+        const state = await api.getGazeSessionState();
+        if (cancelled || !driveSessionActiveRef.current) return;
+        if (state.gaze) gaze.observe(state.gaze);
+        timer = setTimeout(pollGazeState, 30);
+      } catch (error) {
+        if (!cancelled && driveSessionActiveRef.current) {
+          stopDriving();
+          notify(`GazeFollower 校准采集失败：${errorMessage(error)}`, true);
+        }
+      }
+    }
+    void pollGazeState();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [gazeSessionActive]);
+
+  useEffect(() => {
+    if (!driveStarting || !driveCalibrationStarted || !driveSessionActiveRef.current) return;
+    if (gaze.calibrating) return;
+    if (!gaze.calibrated) {
+      stopDriving();
+      notify(gaze.message.includes('超过 58 秒')
+        ? gaze.message
+        : '视线校准已取消，驾驶模拟已停止。', true);
+      return;
+    }
+
+    let cancelled = false;
+    async function playCalibratedDrive() {
+      const player = driveVideoRef.current;
+      if (!player) {
+        stopDriving();
+        notify('驾驶视频播放器尚未就绪。', true);
+        return;
+      }
+      try {
+        if (!fullAnalysisReadyRef.current) {
+          runIdRef.current += 1;
+          setAnalyzing(false);
+          await pendingFrameRef.current;
+          if (cancelled || !driveSessionActiveRef.current) return;
+          await api.stopGazeSession();
+          gazeSessionActiveRef.current = false;
+          setGazeSessionActive(false);
+          await openCamera();
+          if (cancelled || !driveSessionActiveRef.current) return;
+          await api.startSession();
+          fullAnalysisReadyRef.current = true;
+          if (cancelled || !driveSessionActiveRef.current) return;
+          setService({ online: true, text: '识别服务就绪' });
+          setAnalyzing(true);
+        } else {
+          await api.stopGazeSession();
+          gazeSessionActiveRef.current = false;
+          setGazeSessionActive(false);
+          await openCamera();
+          if (cancelled || !driveSessionActiveRef.current) return;
+          setAnalyzing(true);
+        }
+
+        await eyeCueStopPromiseRef.current;
+        if (cancelled || !driveSessionActiveRef.current) return;
+        notify('正在加载 EyeCue 分心预测模型，请稍候。');
+        const eyeCueMetadata = await api.startEyeCueSession();
+        if (cancelled || !driveSessionActiveRef.current) {
+          await api.stopEyeCueSession();
+          return;
+        }
+        eyeCueSessionStartedRef.current = true;
+        eyeCueMetadataRef.current = eyeCueMetadata;
+        if (player.ended) player.currentTime = 0;
+        await player.play();
+        if (cancelled || !driveSessionActiveRef.current) return;
+        if (player.videoWidth && player.videoHeight) {
+          setVideoAspectRatio(player.videoWidth / player.videoHeight);
+        }
+        setDriveStarting(false);
+        setDriveCalibrationStarted(false);
+        setDriving(true);
+        notify('视线校准完成，驾驶视频与多模态分析已启动。');
+      } catch (error) {
+        if (!cancelled) {
+          stopDriving();
+          notify(`驾驶分析启动失败：${errorMessage(error)}`, true);
+        }
+      }
+    }
+
+    void playCalibratedDrive();
+    return () => { cancelled = true; };
+  }, [driveStarting, driveCalibrationStarted, gaze.calibrating, gaze.calibrated]);
+
+  useEffect(() => {
+    function exitDriveOnEscape(event: KeyboardEvent) {
+      if (event.key === 'Escape' && driveSessionActiveRef.current) {
+        event.preventDefault();
+        stopDriving();
+      }
+    }
+    function exitDriveOnFullscreenChange() {
+      if (driveSessionActiveRef.current && !document.fullscreenElement) stopDriving();
+    }
+    document.addEventListener('keydown', exitDriveOnEscape, true);
+    document.addEventListener('fullscreenchange', exitDriveOnFullscreenChange);
+    return () => {
+      document.removeEventListener('keydown', exitDriveOnEscape, true);
+      document.removeEventListener('fullscreenchange', exitDriveOnFullscreenChange);
+    };
+  }, [driving, driveStarting]);
 
   useEffect(() => {
     if (!analyzing) return;
@@ -364,19 +670,93 @@ export default function App() {
     let lastCompleted = performance.now();
 
     async function sendFrame() {
-      const video = videoRef.current;
+      const video = cameraVideoRef.current;
       if (!video || cancelled || runId !== runIdRef.current) return;
       const started = performance.now();
       try {
         const blob = await toJpeg(captureVideo(video, 640));
         if (cancelled || runId !== runIdRef.current) return;
-        const nextResult = await api.analyzeFrame(blob);
+        const driveVideo = driveVideoRef.current;
+        const driveVideoPlaying = driveSessionActiveRef.current
+          && driveVideo !== null
+          && !driveVideo.paused
+          && !driveVideo.ended;
+        const nextResult = await api.analyzeFrame(blob, driveVideoPlaying);
         if (cancelled || runId !== runIdRef.current) return;
         setResult({ ...nextResult, pose: alignPoseSides(nextResult.pose) });
+        gaze.observe(nextResult.gaze);
+        const eyeCueMetadata = eyeCueMetadataRef.current;
+        const gazeX = nextResult.gaze.normalized_x;
+        const gazeY = nextResult.gaze.normalized_y;
+        if (
+          eyeCueMetadata
+          && driveSessionActiveRef.current
+          && driveVideo
+          && !driveVideo.paused
+          && !driveVideo.ended
+          && nextResult.gaze.calibrated
+          && gazeX != null
+          && gazeY != null
+        ) {
+          const point = mapGazeToEyeCuePoint(
+            gazeX,
+            gazeY,
+            driveVideo,
+            eyeCueMetadata.width,
+            eyeCueMetadata.height,
+          );
+          const frameIndex = Math.floor(driveVideo.currentTime * eyeCueMetadata.fps);
+          const samples = eyeCueWindowRef.current;
+          if (point && frameIndex < eyeCueMetadata.frame_count
+            && (samples.length === 0 || frameIndex > samples[samples.length - 1].frameIndex)) {
+            samples.push({ frameIndex, point });
+            if (samples.length > 8) samples.shift();
+          }
+          if (
+            samples.length === 8
+            && samples[7].frameIndex - lastEyeCueSubmittedFrameRef.current >= 8
+          ) {
+            const window = [...samples];
+            lastEyeCueSubmittedFrameRef.current = window[7].frameIndex;
+            void api.predictEyeCueWindow({
+              frame_indices: window.map(sample => sample.frameIndex),
+              gaze_points: window.map(sample => sample.point),
+            }).then((prediction) => {
+              const activeVideo = driveVideoRef.current;
+              if (!driveSessionActiveRef.current || runId !== runIdRef.current
+                || !activeVideo || activeVideo.paused || activeVideo.ended) return;
+              if (prediction.end_frame < lastEyeCueResultFrameRef.current) return;
+              lastEyeCueResultFrameRef.current = prediction.end_frame;
+              const probability = prediction.probability * 100;
+              distractionProbabilitySumRef.current += probability;
+              distractionProbabilityCountRef.current += 1;
+              const highDistraction = probability >= DISTRACTION_DANGER_THRESHOLD;
+              if (highDistraction && !lastHighDistractionRef.current) {
+                distractionEventCountRef.current += 1;
+                addEvent('distract', `分心事件 · ${probability.toFixed(0)}%`);
+                if (!mutedRef.current) speak('请专心驾驶');
+              }
+              lastHighDistractionRef.current = highDistraction;
+              eyeCueProbabilityRef.current = probability;
+              setEyeCueProbability(probability);
+            }).catch((error: unknown) => {
+              if (driveSessionActiveRef.current && runId === runIdRef.current) {
+                notify(`EyeCue 分心预测失败：${errorMessage(error)}`, true);
+                stopDriving();
+              }
+            });
+          }
+        }
+        if (nextResult.gaze.calibrated && gazeX != null && gazeY != null) {
+          const cellIndex = gazeHeatmapCellIndex(gazeX, gazeY);
+          if (cellIndex != null) {
+            setGazeHeatmapCounts((previous) => previous.map((count, index) =>
+              index === cellIndex ? count + 1 : count));
+          }
+        }
         setHistory((previous) => [...previous, { ear: nextResult.ear, threshold: nextResult.threshold }].slice(-80));
 
-        // 疲劳评估：泄漏桶式风险积分。闭眼/打哈欠/情绪/视线分别以速率累加并按 λ 衰减，
-        // 用带迟滞的阈值得到稳定等级——既避免单帧抖动误报，又让强信号（闭眼）能及时报警。
+        // 综合评分同时吸收疲劳信号、持续分心状态与后端分心概率。
         const nowMs = performance.now();
         const dtSec = lastRiskAtRef.current == null ? 0 : (nowMs - lastRiskAtRef.current) / 1000;
         lastRiskAtRef.current = nowMs;
@@ -387,8 +767,13 @@ export default function App() {
           {
             eyeClosed: nextResult.eye_drowsy ?? false,
             yawnOrLean: nextResult.is_drowsy ?? false,
-            gazeDrowsy: gazeDrowsyRef.current,
+            distracted: driveVideoPlaying
+              && (eyeCueProbabilityRef.current ?? 0) >= DISTRACTION_DANGER_THRESHOLD,
+            distractionProbability: driveVideoPlaying ? eyeCueProbabilityRef.current : null,
             emotionProbabilities: nextResult.emotion_probabilities,
+            attentionScore: driveVideoPlaying
+              ? (eyeCueProbabilityRef.current ?? 0) / 100
+              : 0,
           },
           dtSec,
           SENSITIVITY_CONFIG[sensitivityRef.current],
@@ -402,7 +787,10 @@ export default function App() {
         const average = frameTimes.reduce((sum, value) => sum + value, 0) / frameTimes.length;
         setFps((1000 / average).toFixed(1));
         // 请求完成后再安排下一帧，慢速模型不会造成请求堆积。
-        timer = setTimeout(tick, Math.max(0, 220 - (completed - started)));
+        const calibrationFrame = nextResult.gaze.calibration_target !== null
+          || (driveSessionActiveRef.current && !fullAnalysisReadyRef.current);
+        const minimumInterval = calibrationFrame ? 0 : 220;
+        timer = setTimeout(tick, Math.max(0, minimumInterval - (completed - started)));
       } catch (error) {
         if (!cancelled && runId === runIdRef.current) {
           pauseAnalysis();
@@ -419,9 +807,41 @@ export default function App() {
   useEffect(() => {
     const canvas = overlayRef.current;
     if (!canvas) return;
+    const faceCanvas = facePreviewRef.current;
+    if (faceCanvas) {
+      const faceContext = faceCanvas.getContext('2d');
+      if (faceContext) {
+        faceCanvas.width = 180;
+        faceCanvas.height = 180;
+        faceContext.clearRect(0, 0, faceCanvas.width, faceCanvas.height);
+        const cameraVideo = cameraVideoRef.current;
+        if (driving && analyzing && cameraOn && result?.face_box
+          && cameraVideo?.videoWidth && cameraVideo.videoHeight
+          && result.frame_width && result.frame_height) {
+          const [x, y, width, height] = result.face_box;
+          const scaleX = cameraVideo.videoWidth / result.frame_width;
+          const scaleY = cameraVideo.videoHeight / result.frame_height;
+          const paddingX = width * 0.3;
+          const paddingY = height * 0.3;
+          const left = Math.max(0, (result.frame_width - x - width - paddingX) * scaleX);
+          const top = Math.max(0, (y - paddingY) * scaleY);
+          const right = Math.min(cameraVideo.videoWidth, (result.frame_width - x + paddingX) * scaleX);
+          const bottom = Math.min(cameraVideo.videoHeight, (y + height + paddingY) * scaleY);
+          if (right > left && bottom > top) {
+            faceContext.save();
+            faceContext.translate(faceCanvas.width, 0);
+            faceContext.scale(-1, 1);
+            faceContext.drawImage(cameraVideo, left, top, right - left, bottom - top,
+              0, 0, faceCanvas.width, faceCanvas.height);
+            faceContext.restore();
+          }
+        }
+      }
+    }
     const context = canvas.getContext('2d');
     if (!context) return;
     context.clearRect(0, 0, canvas.width, canvas.height);
+    if (driving) return;
     if (!analyzing || !cameraOn || !result) return;
     canvas.width = result.frame_width;
     canvas.height = result.frame_height;
@@ -456,7 +876,7 @@ export default function App() {
     if (showPoseKeypoints && result.pose?.person_detected) {
       drawPoseKeypoints(context, result.pose);
     }
-  }, [result, analyzing, cameraOn, showPoseKeypoints]);
+  }, [result, analyzing, cameraOn, showPoseKeypoints, driving]);
 
   function clearTripState() {
     riskLevelerRef.current.reset();
@@ -464,11 +884,17 @@ export default function App() {
     lastModerateAlarmAtRef.current = -Infinity;
     lastSevereAlarmAtRef.current = -Infinity;
     lastFatigueLevelRef.current = 'none';
-    lastAttentionStateRef.current = null;
+    lastDriverRiskRef.current = 'safe';
+    lastHighDistractionRef.current = false;
+    lastPhoneCallRef.current = false;
+    distractionEventCountRef.current = 0;
+    distractionProbabilitySumRef.current = 0;
+    distractionProbabilityCountRef.current = 0;
     tripStartedAtRef.current = null;
     setFatigueAssessment(null);
     setDriveSeconds(0);
     setEvents([]);
+    setGazeHeatmapCounts(Array(GAZE_HEATMAP_CELL_COUNT).fill(0));
   }
 
   async function resetStats() {
@@ -504,6 +930,10 @@ export default function App() {
       endedAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
       durationSeconds: driveSeconds,
       fatigueEventCount: fatigueEvents.length,
+      distractionEventCount: distractionEventCountRef.current,
+      averageDistractionProbability: distractionProbabilityCountRef.current
+        ? distractionProbabilitySumRef.current / distractionProbabilityCountRef.current
+        : null,
       maxLevel,
     };
     setTripSummary(summary);
@@ -511,9 +941,9 @@ export default function App() {
   }
 
   function saveCapture() {
-    if (!streamRef.current || !videoRef.current) return;
+    if (!streamRef.current || !cameraVideoRef.current) return;
     try {
-      const video = videoRef.current;
+      const video = cameraVideoRef.current;
       const canvas = captureVideo(video, video.videoWidth);
       const link = document.createElement('a');
       link.download = `focuslens-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
@@ -524,23 +954,37 @@ export default function App() {
   }
 
   function updateVideoSize() {
-    const video = videoRef.current;
+    const video = cameraVideoRef.current;
     if (video?.videoWidth && video.videoHeight) {
-      setVideoAspectRatio(video.videoWidth / video.videoHeight);
+      if (!driving) setVideoAspectRatio(video.videoWidth / video.videoHeight);
       setResolution(`${video.videoWidth}×${video.videoHeight}`);
     }
   }
 
-  const fatigued = (result?.is_fatigued ?? false) || gazeDrowsy;
-  const attentionState = result?.attention?.state;
-  const distracted = attentionState === 'deliberate_mw' || attentionState === 'spontaneous_mw';
+  function updateDriveVideoSize() {
+    const video = driveVideoRef.current;
+    if (driving && video?.videoWidth && video.videoHeight) {
+      setVideoAspectRatio(video.videoWidth / video.videoHeight);
+    }
+  }
+
+  const fatigued = (result?.is_fatigued ?? false)
+    || Boolean(fatigueAssessment && fatigueAssessment.level !== 'none');
+  const highDistraction = driving
+    && (distractionProbability ?? 0) >= DISTRACTION_DANGER_THRESHOLD;
+  const distracted = highDistraction;
+  const phoneCallDetected = result?.phone_call_detected ?? false;
+  const driverRisk = fatigueAssessment?.driverRiskLevel ?? 'safe';
   const faceDetected = analyzing && (result?.face_detected ?? false);
 
   return <div className={`app-shell${sidebarCollapsed ? ' sidebar-collapsed' : ''}${view === 'data' ? ' view-data' : ''}${nightMode ? ' night-mode' : ''}`}>
     <Sidebar cameraOn={cameraOn} cameraLoading={cameraLoading} modelLoading={modelLoading}
-      gaze={gaze} collapsed={sidebarCollapsed} onToggleCollapsed={() => setSidebarCollapsed(value => !value)}
+      driveStarting={driveStarting} collapsed={sidebarCollapsed} onToggleCollapsed={() => setSidebarCollapsed(value => !value)}
       serviceOnline={service.online} serviceText={service.text}
-      analyzing={analyzing} resetting={resetting} onCamera={toggleCamera} onStart={startAnalysis}
+      analyzing={analyzing} driving={driving} driveVideoName="TrafficGaze_12_432-831.mp4 · 20 秒"
+      resetting={resetting} onCamera={toggleCamera} onStart={() => { void startAnalysis(); }}
+      onStartDriving={() => { void startDriving(); }}
+      onStopDriving={stopDriving}
       onPause={pauseAnalysis} onReset={resetStats} onCapture={saveCapture}
       showPoseKeypoints={showPoseKeypoints} onTogglePoseKeypoints={setShowPoseKeypoints}
       muted={muted} onToggleMuted={() => setMuted(value => !value)}
@@ -550,7 +994,7 @@ export default function App() {
       view={view} onViewChange={setView} />
     <main className="workspace">
       <header className="topbar">
-        <div><p className="eyebrow">FOCUSLENS / 视觉状态实验台</p><h1>情绪与眨眼监测</h1></div>
+        <div><p className="eyebrow">FOCUSLENS / 视觉状态实验台</p><h1>多模态驾驶状态监测</h1></div>
         <div className="top-status">
           <span className={`status-pill ${service.online ? 'online' : 'offline'}`}><i />{service.text}</span>
           <time id="clock">{clock}</time>
@@ -560,28 +1004,52 @@ export default function App() {
         <article className="panel camera-panel">
           <div className="panel-heading">
             <h2>实时画面</h2>
-            <span className={`fatigue-status${fatigued ? ' drowsy' : ''}`}>{result || gazeDrowsy ? (fatigued ? '疲劳' : '正常') : '—'}</span>
+            <span className={`fatigue-status${phoneCallDetected ? ' danger' : driverRisk !== 'safe' ? ` ${driverRisk}` : ''}`}>
+              {result ? (phoneCallDetected ? '电话告警' : driverRisk === 'danger' ? '高风险' : fatigued ? '疲劳' : distracted ? '分心' : driverRisk === 'caution' ? '低风险' : '正常') : '—'}
+            </span>
             <div className={`live-badge${analyzing ? ' live' : ''}`}><i /><span>{analyzing ? '实时分析' : cameraOn ? '已暂停' : '待机'}</span></div>
           </div>
-          <div className="video-stage" style={{ aspectRatio: videoAspectRatio }}>
-            <video ref={videoRef} id="camera" playsInline muted onLoadedMetadata={updateVideoSize} onResize={updateVideoSize} />
+          <div className={`video-stage${driving ? ' is-driving' : ''}${driving && (driverRisk === 'danger' || highDistraction || phoneCallDetected) ? ' is-danger' : ''}`} style={{ aspectRatio: videoAspectRatio }}>
+            <video ref={cameraVideoRef} id="camera" className={driving ? 'camera-source-hidden' : ''}
+              playsInline muted onLoadedMetadata={updateVideoSize} onResize={updateVideoSize} />
+            <video ref={driveVideoRef} id="drive-video" src="/api/drive-demo-video"
+              playsInline muted preload="none" onLoadedMetadata={updateDriveVideoSize}
+              onEnded={() => { if (driving) endTrip(); }}
+              onError={() => { notify('默认 EyeCue 演示视频无法加载，请检查本机视频文件和后端。', true); }} />
             <canvas ref={overlayRef} id="overlay" aria-hidden="true" />
+            <div className="driver-face-preview" aria-label="驾驶员人脸预览">
+              <canvas ref={facePreviewRef} />
+              {!faceDetected && <span>等待人脸</span>}
+            </div>
             <div className={`video-placeholder${cameraOn ? ' hidden' : ''}`}>
               <div className="scan-symbol"><Icon name="camera" /></div><strong>摄像头尚未开启</strong>
               <p>点击左侧「开启摄像头」开始采集</p>
             </div>
             <div className="frame-corners" aria-hidden="true"><i /><i /><i /><i /></div>
-            <DriverHud assessment={fatigueAssessment} distracted={distracted} faceDetected={faceDetected}
-              driveSeconds={driveSeconds} analyzing={analyzing} />
+            <DriverHud assessment={fatigueAssessment}
+              distractionProbability={distractionProbability}
+              phoneCallDetected={phoneCallDetected}
+              faceDetected={faceDetected} driveSeconds={driveSeconds} analyzing={analyzing} />
+            {driveStarting && !gaze.calibrating && <div className="drive-start-overlay" role="status">
+              <strong>{gaze.calibrated ? '正在准备驾驶分析模型' : '正在准备视线校准'}</strong>
+              <span>{gaze.calibrated
+                ? '校准已完成，模型就绪后将开始播放视频。'
+                : '准备完成后将进入全屏视线校准。'}</span>
+            </div>}
           </div>
           <div className="camera-footer">
             <span>分辨率 <b>{resolution}</b></span><span>分析 FPS <b>{fps}</b></span>
             <span>人脸状态 <b style={{ color: analyzing && result?.face_detected ? 'var(--cyan)' : undefined }}>{!analyzing ? '未检测' : result?.face_detected ? '已锁定' : '未检测'}</b></span>
+            <span>电话手势检测 <b style={{ color: result?.phone_call_detection_available ? 'var(--cyan)' : undefined }}>
+              {result ? result.phone_call_detection_available ? '已启用' : '不可用（缺少肢体模型）' : '—'}
+            </b></span>
           </div>
         </article>
-        <ResultPanels result={result} history={history} gazeDrowsy={gazeDrowsy}
+        <ResultPanels result={result} history={history} gazeHeatmapCounts={gazeHeatmapCounts}
+          distractionProbability={distractionProbability}
+          attentionEnabled={driving}
           assessment={fatigueAssessment} events={events} driveSeconds={driveSeconds} />
-        <GazePanel gaze={gaze} />
+        <GazePanel gaze={gaze} driving={driving} />
       </section>
       <p className={`toast${toast.message ? ' show' : ''}${toast.error ? ' error' : ''}`} role="status">{toast.message}</p>
       {tripSummary && <TripSummaryModal summary={tripSummary} onClose={() => setTripSummary(null)} />}

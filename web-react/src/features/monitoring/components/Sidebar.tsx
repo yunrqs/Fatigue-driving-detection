@@ -1,6 +1,5 @@
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import Icon from '../../../components/Icon';
-import type { GazePrediction } from '../../gaze/hooks/useGazePrediction';
 import type { Sensitivity } from '../types';
 
 interface Props {
@@ -8,16 +7,20 @@ interface Props {
   cameraLoading: boolean;
   modelLoading: boolean;
   analyzing: boolean;
+  driving: boolean;
+  driveStarting: boolean;
   resetting: boolean;
+  driveVideoName: string;
   serviceOnline: boolean;
   serviceText: string;
-  gaze: GazePrediction;
   collapsed: boolean;
   showPoseKeypoints: boolean;
   onTogglePoseKeypoints: (checked: boolean) => void;
   onToggleCollapsed: () => void;
   onCamera: () => void;
   onStart: () => void;
+  onStartDriving: () => void;
+  onStopDriving: () => void;
   onPause: () => void;
   onReset: () => void;
   onCapture: () => void;
@@ -55,12 +58,9 @@ function SideButton({ icon, children, className = '', ...props }: ComponentProps
 }
 
 export default function Sidebar(props: Props) {
-  const { gaze } = props;
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const cameraLabel = props.cameraLoading ? '正在开启摄像头' : props.cameraOn ? '关闭摄像头' : '开启摄像头';
   const analysisLabel = props.modelLoading ? '正在加载模型' : props.analyzing ? '识别运行中' : '开始识别';
-  const gazeOn = gaze.status === 'running' || gaze.status === 'loading';
-  const gazeLabel = gaze.status === 'loading' ? '加载中' : gazeOn ? '已开启' : '已关闭';
 
   return <aside className="sidebar" aria-label="功能控制栏">
     <div className="brand">
@@ -72,33 +72,30 @@ export default function Sidebar(props: Props) {
     </div>
     <div className={`sidebar-status${props.serviceOnline ? ' online' : ''}`} title={props.serviceText}>
       <span className="status-dot" />
-      <div><strong>{props.serviceText}</strong><p>情绪与眨眼识别服务</p></div>
+      <div><strong>{props.serviceText}</strong><p>疲劳、情绪与视线分析服务</p></div>
     </div>
     <nav className="controls" aria-label="识别控制">
       <div className="controls-main">
       <ControlGroup id="capture-controls" label="采集控制" icon="camera">
         <SideButton icon="camera" className={props.cameraOn ? '' : 'primary'} onClick={props.onCamera}
-          disabled={props.cameraLoading} aria-label={cameraLabel} title={cameraLabel}>{cameraLabel}</SideButton>
+          disabled={props.cameraLoading || props.driveStarting || props.driving}
+          aria-label={cameraLabel} title={cameraLabel}>{cameraLabel}</SideButton>
         <SideButton icon="play" className={props.analyzing ? 'active' : ''} onClick={props.onStart}
           disabled={!props.cameraOn || props.analyzing || props.modelLoading || props.resetting}
           aria-label={analysisLabel} title={analysisLabel}>{analysisLabel}</SideButton>
         <SideButton icon="pause" onClick={props.onPause} disabled={!props.analyzing}
           aria-label="暂停分析" title="暂停分析">暂停分析</SideButton>
       </ControlGroup>
-      <ControlGroup id="gaze-controls" label="视线预测" icon="eye">
-        <button type="button" className="gaze-switch" role="switch" aria-label="视线预测"
-          aria-checked={gazeOn} disabled={!props.cameraOn} title={`视线预测 · ${gazeLabel}`}
-          onClick={() => gazeOn ? gaze.pause() : void gaze.start()}>
-          <span className="button-label">视线预测</span><span className="switch-track" aria-hidden="true" />
-          <span className="switch-status">{gazeLabel}</span>
-        </button>
-        <SideButton icon="target" onClick={gaze.beginCalibration} disabled={gaze.status !== 'running'}
-          aria-label={gaze.calibrated ? '重新校准视线' : '开始视线校准'} title={gaze.calibrated ? '重新校准视线' : '开始视线校准'}>
-          {gaze.calibrated ? '重新校准视线' : '开始视线校准'}
-        </SideButton>
-        <SideButton icon="fullscreen" onClick={() => void gaze.toggleFullscreen()} aria-label="切换全屏" title="切换全屏">切换全屏</SideButton>
-        <label className="point-toggle" title="显示落点"><input type="checkbox" checked={gaze.showPoint}
-          aria-label="显示落点" onChange={event => gaze.setShowPoint(event.target.checked)} /><span className="button-label">显示落点</span></label>
+      <ControlGroup id="drive-video-controls" label="模拟驾驶" icon="play">
+        <p className="drive-video-name" title={props.driveVideoName}>默认视频：{props.driveVideoName}</p>
+        <SideButton icon="play" className={props.driving || props.driveStarting ? 'active' : 'primary'}
+          onClick={props.onStartDriving}
+          disabled={props.driving || props.driveStarting || props.cameraLoading || props.modelLoading || props.resetting}
+          aria-label="开始驾驶" title="播放已选视频并启动驾驶员分析">开始驾驶</SideButton>
+        {props.driveStarting && <p className="gaze-description">正在校准视线，完成后自动开始播放。</p>}
+        {(props.driving || props.driveStarting) && <SideButton icon="pause" onClick={props.onStopDriving}
+          aria-label="停止驾驶" title="暂停视频与驾驶员分析">停止驾驶</SideButton>}
+        <p className="gaze-description">播放 GazeFollower 示例路况视频；摄像头负责驾驶员视线、表情与肢体分析。</p>
       </ControlGroup>
       <ControlGroup id="overlay-controls" label="画面标注" icon="target">
         <label className="point-toggle" title="在实时画面上显示 OpenPose 肢体关键点">

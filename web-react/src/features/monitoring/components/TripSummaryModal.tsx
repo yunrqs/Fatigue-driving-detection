@@ -24,8 +24,11 @@ export default function TripSummaryModal({ summary, onClose }: { summary: TripSu
           <div className="trip-kpi"><span>驾驶时长</span><b>{formatDuration(summary.durationSeconds)}</b></div>
           <div className="trip-kpi"><span>疲劳事件</span><b>{summary.fatigueEventCount} 次</b></div>
           <div className="trip-kpi"><span>最高疲劳等级</span><b>{LEVEL_LABEL[summary.maxLevel]}</b></div>
+          <div className="trip-kpi"><span>分心事件数</span><b>{summary.distractionEventCount} 次</b></div>
+          <div className="trip-kpi"><span>平均分心风险分值</span><b>{summary.averageDistractionProbability == null
+            ? '—' : `${summary.averageDistractionProbability.toFixed(1)}%`}</b></div>
         </div>
-        <p className="trip-modal-foot">监测已结束，统计数据已重置，可开始下一次行程。</p>
+        <p className="trip-modal-foot">分心风险分值为启发式估算。监测已结束，统计数据已重置，可开始下一次行程。</p>
         <button type="button" className="trip-confirm" onClick={onClose}>关闭</button>
       </div>
     </div>
