@@ -12,8 +12,8 @@ web-react/playwright-report/
 *.log
 backend/models/
 backend/outputs/
-data/raw/
-data/processed/
+util/data/raw/
+util/data/processed/
 
 # Local editor settings and generated blink recordings
 **/.vscode/
@@ -23,4 +23,4 @@ data/processed/
 .workbuddy/
 
 # Local recorded videos
-video/
+util/video/

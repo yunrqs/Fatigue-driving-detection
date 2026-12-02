@@ -9,11 +9,11 @@
 
 import unittest
 
-from backend.src.algorithms.blink_detection.adaptive_threshold import Calibrator, calculate_threshold, update_baseline
-from backend.src.algorithms.blink_detection.blink_detector import BlinkDetector, BlinkStateMachine
-from backend.src.algorithms.blink_detection.blink_types import EyeState
-from backend.src.algorithms.blink_detection.config import BlinkConfig
-from backend.src.algorithms.blink_detection.ear import (
+from backend.src.app.blink_detection.adaptive_threshold import Calibrator, calculate_threshold, update_baseline
+from backend.src.app.blink_detection.blink_detector import BlinkDetector, BlinkStateMachine
+from backend.src.app.blink_detection.blink_types import EyeState
+from backend.src.app.blink_detection.config import BlinkConfig
+from backend.src.app.blink_detection.ear import (
     LEFT_EYE_INDICES,
     RIGHT_EYE_INDICES,
     calculate_average_ear,

@@ -44,7 +44,7 @@ if (-not (Test-BackendHealth)) {
     # this script exits right away under -BackendOnly and the service must keep logging.
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = if ($env:ComSpec) { $env:ComSpec } else { 'cmd.exe' }
-    $startInfo.Arguments = '/d /s /c ""{0}" -m backend.src.server 1>"{1}" 2>"{2}""' -f $pythonExe, $stdoutLog, $stderrLog
+    $startInfo.Arguments = '/d /s /c ""{0}" -m backend.src.adapt.server 1>"{1}" 2>"{2}""' -f $pythonExe, $stdoutLog, $stderrLog
     $startInfo.WorkingDirectory = $PSScriptRoot
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true

@@ -13,4 +13,4 @@
 它与 monitoring 共用页面持有的摄像头，在浏览器内独立计算；模型与 WASM 位于 `public/mediapipe/face_mesh`。
 仍使用 React 内置状态、ref、effect 和 fetch，没有新增运行时依赖。
 
-详见 [开发与测试](../docs/development.md)、[部署](../docs/deployment.md)、[架构](../docs/architecture.md)。
+详见 [开发与测试](../util/docs/development.md)、[部署](../util/docs/deployment.md)、[架构](../util/docs/architecture.md)。

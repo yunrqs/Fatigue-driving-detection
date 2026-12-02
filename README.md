@@ -30,41 +30,46 @@ MWDET 数据训练 `focused / not_focused` 二分类器，并保留 PAFE 视频�
 │   ├── tests/unit/                 # 视线回归算法测试
 │   ├── public/mediapipe/face_mesh/  # 浏览器模型与 WASM 资源
 │   └── package.json                # Vite / TypeScript 构建配置同级
+├── util/                           # 非代码资源与独立演示模块
+│   ├── docs/                       # 架构、接口、开发、部署说明
+│   │   ├── papers/                 # 论文
+│   │   └── specifications/         # 眨眼与视线模块规格说明
+│   ├── data/                       # 训练数据
+│   │   ├── raw/                    # fer2013、mwdet、eegmeditation
+│   │   └── processed/              # 特征 CSV
+│   ├── video/                      # 本地录制视频
+│   ├── driver-gaze-demo/           # 独立驾驶视频注视点演示
+│   └── pytorch-openpose-master/    # OpenPose 原始参考实现（代码已内联到 backend）
 ├── backend/
 │   ├── src/
-│   │   ├── config/paths.py          # 统一资源路径
-│   │   ├── modules/monitoring/      # routes.py 接口、service.py 会话
-│   │   ├── algorithms/
+│   │   ├── config/                 # paths.py 统一资源路径、model_assets.py 模型寻址
+│   │   ├── adapt/                  # 外部接口层：app.py 生命周期、server.py 入口
+│   │   │   ├── index.py            # API 路由注册
+│   │   │   └── routes.py           # HTTP 请求映射
+│   │   ├── app/                    # 内部业务层
 │   │   │   ├── emotion/            # 情绪模型训练与推理
-│   │   │   └── blink_detection/    # EAR 和眨眼检测
-│   │   ├── mind_wandering/         # 离线数据、特征、训练、推理及测试
-│   │   ├── routes/index.py         # API 路由注册
-│   │   ├── app.py                  # 生命周期与静态页面托管
-│   │   └── server.py               # 服务入口
+│   │   │   ├── blink_detection/    # EAR 和眨眼检测
+│   │   │   ├── bodyrecognition/    # dlib 关键点、打哈欠、疲劳识别
+│   │   │   ├── mind_wandering/     # 离线数据、特征、训练、推理及测试
+│   │   │   └── monitoring/         # service.py 分析会话
 │   ├── models/emotion/             # 情绪权重（dlib 关键点模型缺失时自动下载）
 │   ├── outputs/                    # 实验结果、模型和训练图
 │   ├── tests/unit/                 # 眨眼单元测试
 │   ├── tests/integration/          # HTTP 契约测试
 │   ├── requirements.txt            # 在线识别依赖
 │   └── requirements-dev.txt        # 接口测试依赖
-├── data/
-│   ├── raw/                        # fer2013、mwdet、eegmeditation
-│   └── processed/                  # 特征 CSV
-├── docs/                           # 架构、接口、开发、部署说明
-│   ├── papers/                     # 论文
-│   └── specifications/             # 眨眼与视线模块规格说明
 ├── .gitignore
 └── README.md
 ```
 
 在线监测和离线训练共享算法，网页仍未接入 MWDET 走神分类器。
 视线预测由 `features/gaze` 在浏览器内独立运行，与情绪/眨眼功能共用摄像头；
-其模型资源随前端构建发布。使用方式见 [视线预测说明](docs/specifications/gaze-prediction.md)。
-详见 [架构说明](docs/architecture.md)。
+其模型资源随前端构建发布。使用方式见 [视线预测说明](util/docs/specifications/gaze-prediction.md)。
+详见 [架构说明](util/docs/architecture.md)。
 
 ## 驾驶视频注视点叠加与分心预测（EyeCue + GazeFollower）
 
-仓库另含独立的驾驶视频演示：[driver-gaze-demo](driver-gaze-demo/README.md)。
+仓库另含独立的驾驶视频演示：[driver-gaze-demo](util/driver-gaze-demo/README.md)。
 它使用 GazeFollower 进行摄像头注视点估计与校准，并将 EyeCue 分心概率叠加到播放的驾驶视频上。
 这与本仓库现有的浏览器视线面板和 MWDET 眨眼/情绪分类流程相互独立。
 
@@ -73,13 +78,13 @@ EyeCue 最佳模型 checkpoint（约 1.66 GB）已公开托管在
 不包含在 GitHub 中。克隆仓库后，在 PowerShell 中从仓库根目录下载：
 
 ```powershell
-New-Item -ItemType Directory -Force .\driver-gaze-demo\EyeCue\checkpoints | Out-Null
-curl.exe -L --fail --retry 5 --output .\driver-gaze-demo\EyeCue\checkpoints\best_model.pth "https://huggingface.co/Thorfinn11111/eyecue_best_model/resolve/main/best_model.pth"
-Get-Item .\driver-gaze-demo\EyeCue\checkpoints\best_model.pth | Select-Object Name,Length
+New-Item -ItemType Directory -Force .\util\driver-gaze-demo\EyeCue\checkpoints | Out-Null
+curl.exe -L --fail --retry 5 --output .\util\driver-gaze-demo\EyeCue\checkpoints\best_model.pth "https://huggingface.co/Thorfinn11111/eyecue_best_model/resolve/main/best_model.pth"
+Get-Item .\util\driver-gaze-demo\EyeCue\checkpoints\best_model.pth | Select-Object Name,Length
 ```
 
 完整安装、摄像头校准和驾驶视频预测步骤见演示目录的
-[README](driver-gaze-demo/README.md)。
+[README](util/driver-gaze-demo/README.md)。
 
 ## 2. 方法与论文对应关系
 
@@ -128,19 +133,19 @@ weighted-F1、逐类指标和混淆矩阵。
 脚本不会自动获取；该文件缺失时疲劳检测自动降级为“打哈欠 + 头部姿态”，眨眼、情绪与专注融合不受影响。
 一键安装面向网页监测；离线训练、开发测试的额外依赖见下面的开发文档。
 
-参见 [开发与测试](docs/development.md)，前端依赖在 web-react，后端依赖在 backend。
+参见 [开发与测试](util/docs/development.md)，前端依赖在 web-react，后端依赖在 backend。
 所有 Python 包入口从项目根目录运行。
 
 ## 4. 摄像头监测界面
 
 唯一前端为 React + TypeScript，后端为 FastAPI。旧 web 目录已删除。
-启动后端：`python -m backend.src.server`；启动前端：`npm --prefix web-react run dev`。
+启动后端：`python -m backend.src.adapt.server`；启动前端：`npm --prefix web-react run dev`。
 访问 http://127.0.0.1:5173 。先构建前端也可直接由 8001 端口的 FastAPI 托管。
-安装、现有虚拟环境复用与测试见 [开发文档](docs/development.md)，构建托管见 [部署文档](docs/deployment.md)。
+安装、现有虚拟环境复用与测试见 [开发文档](util/docs/development.md)，构建托管见 [部署文档](util/docs/deployment.md)。
 
 新增独立「视线预测」面板：开启摄像头后可单独启动，完成 16 点校准及 5 点
 误差验证后显示网页区域内的注视落点。与情绪/眨眼分析共用摄像头，不控制鼠标。
-使用方法、坐标定义及部署说明见 [视线预测说明](docs/specifications/gaze-prediction.md)。
+使用方法、坐标定义及部署说明见 [视线预测说明](util/docs/specifications/gaze-prediction.md)。
 
 ## 5. MWDET：可直接复现的真实数据实验
 
@@ -151,7 +156,7 @@ MWDET 来源于 Zhao、Lofi 和 Hauff 2017 年的实验：13 名参与者分别�
 ### 5.1 下载
 
 ```powershell
-python -m backend.src.mind_wandering.dataset.download_mwdet --output-dir data\raw\mwdet
+python -m backend.src.app.mind_wandering.dataset.download_mwdet --output-dir util\data\raw\mwdet
 ```
 
 下载器使用 GitHub 官方文件并校验 SHA-256：
@@ -160,9 +165,9 @@ python -m backend.src.mind_wandering.dataset.download_mwdet --output-dir data\ra
 ### 5.2 生成 WebGazer 特征
 
 ```powershell
-python -m backend.src.mind_wandering.dataset.prepare_mwdet `
-  --root data\raw\mwdet\Data_Publish\Data_Publish `
-  --output data\processed\mwdet_webgazer_features.csv
+python -m backend.src.app.mind_wandering.dataset.prepare_mwdet `
+  --root util\data\raw\mwdet\Data_Publish\Data_Publish `
+  --output util\data\processed\mwdet_webgazer_features.csv
 ```
 
 每个样本使用相邻两次响铃之间的眼动数据，与原论文一致。特征包括 gaze X/Y 分布、眼动轨迹
@@ -172,8 +177,8 @@ python -m backend.src.mind_wandering.dataset.prepare_mwdet `
 ### 5.3 留一受试者训练
 
 ```powershell
-python -m backend.src.mind_wandering.training.train `
-  --features data\processed\mwdet_webgazer_features.csv `
+python -m backend.src.app.mind_wandering.training.train `
+  --features util\data\processed\mwdet_webgazer_features.csv `
   --output-dir backend\outputs\mwdet_webgazer_lopo `
   --task binary `
   --folds 13 `
@@ -215,29 +220,29 @@ Lectures*, CVPR Workshops 2022。建议使用学校邮箱联系 `taekyung@kaist.
 
 不要把原始人脸视频提交到 Git，也不要向第三方分发。
 
-获得数据后，参照 `backend/src/mind_wandering/dataset/manifest.example.csv` 建立原始清单：
+获得数据后，参照 `backend/src/app/mind_wandering/dataset/manifest.example.csv` 建立原始清单：
 
 ```csv
 subject_id,video_path,probe_time_sec,label
-P001,data/raw/pafe/P001/session.mp4,40,focused
-P001,data/raw/pafe/P001/session.mp4,80,not_focused
+P001,util/data/raw/pafe/P001/session.mp4,40,focused
+P001,util/data/raw/pafe/P001/session.mp4,80,not_focused
 ```
 
 标准化并检查视频路径：
 
 ```powershell
-python -m backend.src.mind_wandering.dataset.prepare_manifest `
-  --input data\raw\pafe_annotations.csv `
-  --output data\processed\manifest.csv `
+python -m backend.src.app.mind_wandering.dataset.prepare_manifest `
+  --input util\data\raw\pafe_annotations.csv `
+  --output util\data\processed\manifest.csv `
   --task binary
 ```
 
 视频尚未到位时，可只验证 CSV 格式：
 
 ```powershell
-python -m backend.src.mind_wandering.dataset.prepare_manifest `
-  --input backend\src\mind_wandering\dataset\manifest.example.csv `
-  --output data\processed\manifest.example.normalized.csv `
+python -m backend.src.app.mind_wandering.dataset.prepare_manifest `
+  --input backend\src\app\mind_wandering\dataset\manifest.example.csv `
+  --output util\data\processed\manifest.example.normalized.csv `
   --task binary `
   --no-check-files
 ```
@@ -245,9 +250,9 @@ python -m backend.src.mind_wandering.dataset.prepare_manifest `
 ## 7. PAFE 视频特征提取
 
 ```powershell
-python -m backend.src.mind_wandering.features.extract_features `
-  --manifest data\processed\manifest.csv `
-  --output data\processed\features.csv `
+python -m backend.src.app.mind_wandering.features.extract_features `
+  --manifest util\data\processed\manifest.csv `
+  --output util\data\processed\features.csv `
   --window-sec 5 `
   --sample-fps 10
 ```
@@ -260,8 +265,8 @@ python -m backend.src.mind_wandering.features.extract_features `
 ## 8. 通用训练与评估
 
 ```powershell
-python -m backend.src.mind_wandering.training.train `
-  --features data\processed\features.csv `
+python -m backend.src.app.mind_wandering.training.train `
+  --features util\data\processed\features.csv `
   --output-dir backend\outputs\pafe_binary `
   --task binary `
   --folds 5 `
@@ -284,9 +289,9 @@ backend/outputs/pafe_binary/
 对已经提取的特征进行预测：
 
 ```powershell
-python -m backend.src.mind_wandering.inference.predict_features `
+python -m backend.src.app.mind_wandering.inference.predict_features `
   --model backend\outputs\pafe_binary\mind_wandering_model.joblib `
-  --features data\processed\features.csv `
+  --features util\data\processed\features.csv `
   --output backend\outputs\predictions.csv
 ```
 
@@ -313,7 +318,7 @@ spontaneous_mw
 ```powershell
 npm --prefix web-react run build
 python -m unittest discover -s backend/tests -v
-python -m unittest discover -s backend/src/mind_wandering/tests -v
+python -m unittest discover -s backend/src/app/mind_wandering/tests -v
 npm --prefix web-react run test:unit
 npm --prefix web-react run test:e2e
 ```
@@ -342,6 +347,6 @@ npm --prefix web-react run test:e2e
 
 ## 14. 本次架构重构
 
-保留 web-react 作为唯一前端并删除旧 web；将 FastAPI 独立到 backend，按路由、会话服务和配置分层；情绪、眨眼算法与 mind_wandering 统一移入 backend/src，权重和实验产物分别移入 backend/models、backend/outputs，FER-2013 数据移入 data/raw/fer2013。同步调整包导入、资源路径、测试位置及启动文档，保持核心识别算法、训练流程、API 协议和页面交互行为不变。
+保留 web-react 作为唯一前端并删除旧 web；将 FastAPI 独立到 backend，按路由、会话服务和配置分层；情绪、眨眼算法与 mind_wandering 统一移入 backend/src，权重和实验产物分别移入 backend/models、backend/outputs，FER-2013 数据移入 util/data/raw/fer2013。同步调整包导入、资源路径、测试位置及启动文档，保持核心识别算法、训练流程、API 协议和页面交互行为不变。
 
 新增视线预测功能按前端业务模块纳入 `web-react/src/features/gaze`，内部划分 components、hooks、services、core 和业务类型；模型及 WASM 保留在 public/mediapipe/face_mesh，回归算法测试移入 tests/unit 并提供 test:unit 命令。此次整理仅调整文件位置、导入路径和文档，保持预测、校准、滤波及摄像头共享行为不变。

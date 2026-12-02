@@ -72,6 +72,7 @@ def candidate_face_predictor_paths(
     # 仓库内 OpenFace 参考实现自带的模型目录：历史上是手动拷贝的来源。
     raw.append(
         PROJECT_ROOT
+        / "util"
         / "pytorch-openpose-master"
         / "openface-master"
         / "models"

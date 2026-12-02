@@ -3,7 +3,7 @@ from pathlib import Path
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = BACKEND_ROOT.parent
-DATA_ROOT = PROJECT_ROOT / "data"
+DATA_ROOT = PROJECT_ROOT / "util" / "data"
 MODELS_ROOT = BACKEND_ROOT / "models"
 OUTPUTS_ROOT = BACKEND_ROOT / "outputs"
 EMOTION_MODELS = MODELS_ROOT / "emotion"

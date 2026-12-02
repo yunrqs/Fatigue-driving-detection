@@ -6,8 +6,8 @@ import cv2
 import numpy as np
 from fastapi.testclient import TestClient
 
-from backend.src.modules.monitoring import routes as main
-from backend.src.app import app
+from backend.src.adapt import routes as main
+from backend.src.adapt.app import app
 from backend.src.config.paths import DIST
 
 

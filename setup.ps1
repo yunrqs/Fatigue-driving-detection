@@ -26,9 +26,9 @@ function Test-BackendImports {
     # Two stages so an error tells you whether the server stack or the data pipeline is broken.
     # The second stage imports mind_wandering.training.train, which pulls pandas / sklearn /
     # joblib / matplotlib at module level. That module has no import-time side effects.
-    & $pythonExe -c 'import fastapi, uvicorn, python_multipart, numpy, cv2, torch, torchvision, mediapipe; import backend.src.app' | Out-Host
+    & $pythonExe -c 'import fastapi, uvicorn, python_multipart, numpy, cv2, torch, torchvision, mediapipe; import backend.src.adapt.app' | Out-Host
     if ($LASTEXITCODE -ne 0) { return $false }
-    & $pythonExe -c 'import pandas, sklearn, joblib, tqdm, matplotlib; import backend.src.mind_wandering.training.train' | Out-Host
+    & $pythonExe -c 'import pandas, sklearn, joblib, tqdm, matplotlib; import backend.src.app.mind_wandering.training.train' | Out-Host
     return $LASTEXITCODE -eq 0
 }
 
