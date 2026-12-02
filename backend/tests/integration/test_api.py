@@ -82,6 +82,47 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/openapi.json').status_code, 200)
         self.assertEqual(self.client.get('/api/not-found').status_code, 404)
 
+    def test_model_catalog_route_is_registered(self):
+        # 不 patch 目录服务：真实校验路由已注册，防止旧进程/漏挂 router 时返回 404。
+        response = self.client.get('/api/models')
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload['module'], 'emotion')
+        self.assertIsInstance(payload['options'], list)
+        self.assertIn('current', payload)
+        self.assertEqual(payload['applies'], 'next_start')
+
+    def test_model_catalog_endpoint(self):
+        payload = {"module": "emotion", "current": "a.pth", "default": "a.pth",
+                   "options": [], "session_active": False, "applies": "next_start"}
+        with patch.object(main.model_catalog, "emotion_catalog", return_value=payload) as scan:
+            response = self.client.get('/api/models')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), payload)
+        scan.assert_called_once_with(session_active=False)
+
+    def test_model_selection_rejects_invalid_path(self):
+        with patch.object(main.model_catalog, "set_selection",
+                          side_effect=ValueError("模型名必须是纯文件名")):
+            response = self.client.post('/api/models/selection',
+                                        json={"module": "emotion", "file": "../secret.pth"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("纯文件名", response.json()['detail'])
+
+    def test_model_selection_rejects_other_modules(self):
+        response = self.client.post('/api/models/selection',
+                                    json={"module": "dlib", "file": "a.pth"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_model_selection_saves_for_next_start(self):
+        with patch.object(main.model_catalog, "set_selection", return_value="a.pth") as save:
+            response = self.client.post('/api/models/selection',
+                                        json={"module": "emotion", "file": "a.pth"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['applies'], 'next_start')
+        self.assertEqual(response.json()['current'], 'a.pth')
+        save.assert_called_once_with("a.pth")
+
     def test_gaze_runtime_is_served_after_build(self):
         if not (DIST / 'mediapipe').exists():
             self.skipTest('Frontend has not been built with gaze resources')

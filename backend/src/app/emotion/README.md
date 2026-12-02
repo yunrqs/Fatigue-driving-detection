@@ -6,11 +6,12 @@ text
 backend/src/app/emotion/
 ├── train_with_fer2013.py # 使用 FER-2013 CSV 数据集训练模型
 ├── train_model.py # 使用图片文件夹数据集训练模型
-├── use_model.py # 实时摄像头情绪识别（基础版）
-├── emotion_predictor.py # 高精度实时情绪识别系统（高级版）
+├── adapters.py # 模型层：网络结构、前处理、标签重映射、checkpoint 判别与注册表
+├── use_model.py # 线上情绪识别业务层（只调 EmotionModel 协议，无模型分支）
+├── emotion_predictor.py # 实时情绪识别演示（复用线上识别器）
 ├── predict_image.py # 单张图片情绪识别
 ├── predict_video.py # 视频文件情绪识别
-├── pretrained_emotion.py # 基于预训练 ResNet 的情绪识别
+├── pretrained_emotion.py # ResNet50 结构演示（未加载情绪权重）
 ├── download_pretrained_model.py # 下载 FER2013 预训练模型
 数据集位于 util/data/raw/fer2013/：
 ├── fer2013.csv # 原始 CSV 数据文件
@@ -42,35 +43,44 @@ dataset/
 ├── sad/
 ├── surprise/
 └── neutral/
-输出：保存最佳模型到 backend/models/emotion/best_model.pth 3. use_model.py — 实时摄像头情绪识别（基础版）
-功能：调用摄像头进行实时人脸情绪识别
-依赖模型：backend/models/emotion/fer2013_best_model.pth（由 train_with_fer2013.py 生成）
+输出：保存最佳模型到 backend/models/emotion/best_model.pth 3. adapters.py / use_model.py — 模型层与业务层
+adapters.py（模型层）：定义 EmotionModel 协议、ImprovedEmotionCNN 与 ResEmoteNet 结构、
+各自前处理与标签重映射；detect_adapter() 按 checkpoint 签名选适配器，build_adapter()
+加载权重。新增同构权重零改动；新增全新架构只需在 ADAPTER_SPECS 注册。
+use_model.py（业务层）：只做 ROI -> infer -> 平滑 -> 绘制，不含任何模型类型分支。
+功能：调用摄像头进行实时人脸情绪识别；线上监测会话与离线特征提取均使用此类
+依赖模型：由 backend/src/config/model_catalog.py 扫描 backend/models/emotion/ 管理，
+          无选择记录时默认 resemotenet_fer2013.pth，兼容旧权重 fer2013_best_model.pth。
+          选择保存在 backend/outputs/model_selection.json，界面「工具 → 高级选项 →
+          模型切换」用下拉框选择后，下次点击「开始分析」时生效。
+          resolve_emotion_model() 是线上与离线入口的统一来源：本类、emotion_predictor.py、
+          mind_wandering/features/extract_features.py 未显式指定路径时都跟随当前选择，
+          避免离线提特征与线上推理使用不同权重；需固定模型做对照实验时显式传路径。
+          重训脚本仍写入旧文件名，不会覆盖线上默认权重。
 特点：
 使用 OpenCV Haar 级联分类器检测人脸
 历史结果平滑（减少抖动）
 实时显示 FPS 和情绪统计
-支持按键操作：q 退出、s 截图、d 显示详细概率 4. emotion_predictor.py — 高精度实时情绪识别系统（高级版）
-功能：功能更完善的实时/离线情绪识别系统
+支持按键操作：q 退出、s 截图、d 显示详细概率 4. emotion_predictor.py — 实时情绪识别（高级版演示）
+功能：功能更完善的实时/离线情绪识别系统，复用 use_model.py 的线上识别器
 主要类：
-EmotionPredictor：单张图片预测，含预处理（灰度化、均衡化、归一化）
+EmotionPredictor：单张图片预测（委托 EmotionRecognizer，不再读取 best_model.pth）
 RealTimeEmotionRecognizer：实时摄像头识别，带完整统计和交互功能
 特点：
-更丰富的图像预处理（直方图均衡化）
 概率条可视化
 支持命令行参数：--model、--image、--camera
 额外按键：r 重置统计、p 打印详细概率 5. predict_image.py — 单张图片识别
-功能：对单张图片进行人脸检测和情绪识别
+功能：对单张图片进行人脸检测和情绪识别（使用线上 EmotionRecognizer）
 使用方式：直接修改代码中的图片路径 "test_face.jpg"
 输出：打印识别结果、置信度、各类别概率，并显示带标注的图像 6. predict_video.py — 视频文件识别
-功能：对视频文件进行逐帧人脸情绪识别
+功能：对视频文件进行逐帧人脸情绪识别（使用线上 EmotionRecognizer）
 使用方式：直接修改代码中的视频路径 "test_video.mp4"
-输出：实时显示识别结果的视频窗口，按 q 退出 7. pretrained_emotion.py — 预训练 ResNet 情绪识别
-功能：基于 ImageNet 预训练的 ResNet50 进行情绪识别
+输出：实时显示识别结果的视频窗口，按 q 退出 7. pretrained_emotion.py — 结构演示（非可用模型）
+功能：基于 ImageNet 预训练的 ResNet50 展示网络结构
 特点：
-使用 torchvision.models.resnet50(pretrained=True)
 修改最后一层全连接层输出 7 类情绪
 使用 ImageNet 的标准归一化参数
-适用场景：快速测试，无需自己训练模型 8. download_pretrained_model.py — 下载预训练模型
+注意：未加载任何情绪权重，最后一层为随机初始化，输出无实际意义；线上识别请用 use_model.py 8. download_pretrained_model.py — 下载预训练模型
 功能：从网络下载 FER2013 预训练的 ResNet50 模型
 下载地址：https://github.com/justusschock/torch-emotion/...
 输出：保存到 backend/models/emotion/fer2013_resnet50.pth

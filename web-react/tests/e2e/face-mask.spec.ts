@@ -112,14 +112,14 @@ test('遮挡开启时 overlay 大面积不透明，关闭后不再有大面积�
 
 // C1 回归：旧实现在暂停时 clearOverlay() 同步清空 overlay，passive effect 尚未重绘的一帧会漏出真脸。
 // 修复后清空路径同步铺满不透明兜底，暂停后 overlay 必须始终保持遮挡。
-test('点击暂停分析后 overlay 仍保持不透明遮挡（C1 回归）', async ({ page }) => {
+test('点击停止分析后 overlay 仍保持不透明遮挡（C1 回归）', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await routeApi(page, true);
   await page.goto('/');
   await page.getByRole('button', { name: '开启摄像头' }).click();
   const analyzeResponse = page.waitForResponse('**/api/analyze');
-  await page.getByRole('button', { name: '开始识别' }).click();
+  await page.getByRole('button', { name: '开始分析' }).click();
   await analyzeResponse;
 
   await expect.poll(async () => {
@@ -129,7 +129,7 @@ test('点击暂停分析后 overlay 仍保持不透明遮挡（C1 回归）', as
   const before = await overlayStats(page);
   expect(before!.face.a).toBe(255); // 人脸框中心被不透明遮挡覆盖
 
-  await page.getByRole('button', { name: '暂停分析' }).click();
+  await page.getByRole('button', { name: '停止分析' }).click();
   // 暂停后连续采样，确保整个暂停路径上没有出现 overlay 全透明的窗口。
   for (let i = 0; i < 5; i++) {
     const s = await overlayStats(page);

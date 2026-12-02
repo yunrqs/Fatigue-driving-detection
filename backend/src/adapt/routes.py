@@ -2,11 +2,18 @@
 import cv2
 import numpy as np
 from fastapi import APIRouter, File, HTTPException, UploadFile
+from pydantic import BaseModel
 from ..app.monitoring.service import AnalysisSession
+from ..config import model_catalog
 
 router = APIRouter()
 session = AnalysisSession()
 MAX_FRAME_BYTES = 5 * 1024 * 1024
+
+
+class ModelSelectionRequest(BaseModel):
+    module: str = "emotion"
+    file: str
 
 @router.get("/api/health")
 def health():
@@ -56,5 +63,29 @@ def analyze(frame: UploadFile | None = File(default=None)):
         return session.analyze(image)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"分析失败：{exc}") from exc
+
+
+@router.get("/api/models")
+def list_models():
+    """列出 emotion 模块的当前模型与可选权重；dlib / openpose 不在此清单内。"""
+    return model_catalog.emotion_catalog(session_active=session.ready)
+
+
+@router.post("/api/models/selection")
+def select_model(payload: ModelSelectionRequest):
+    """保存选择，不即时重载；下次调用 /api/session/start 时生效。"""
+    if payload.module != model_catalog.MODULE_NAME:
+        raise HTTPException(status_code=400, detail="当前仅支持切换 emotion 模块的模型")
+    try:
+        current = model_catalog.set_selection(payload.file)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "module": model_catalog.MODULE_NAME,
+        "current": current,
+        "session_active": session.ready,
+        "applies": "next_start",
+    }
 
 

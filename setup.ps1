@@ -34,11 +34,17 @@ function Test-BackendImports {
 
 try {
     $requirements = Join-Path $PSScriptRoot 'backend\requirements.txt'
-    $model = Join-Path $PSScriptRoot 'backend\models\emotion\fer2013_best_model.pth'
-    foreach ($file in @($requirements, $model)) {
+    $emotionDir = Join-Path $PSScriptRoot 'backend\models\emotion'
+    # 情绪模型可在界面切换，只要目录里至少有一个可用权重即可启动。
+    $emotionWeights = @(Get-ChildItem -LiteralPath $emotionDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -in @('.pth', '.pt') -and $_.Length -ge 1MB })
+    foreach ($file in @($requirements)) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
             throw "Required file is missing: $file. Extract the complete project, including backend/models/emotion."
         }
+    }
+    if ($emotionWeights.Count -eq 0) {
+        throw "Required file is missing: at least one .pth/.pt weight under backend\models\emotion."
     }
 
     # Check prerequisites before downloading large Python packages.

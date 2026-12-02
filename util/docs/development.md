@@ -37,8 +37,18 @@ npm --prefix web-react run dev
 ```
 
 访问 http://127.0.0.1:5173 ，Vite 代理 `/api` 到 8001 端口。
-模型权重默认读取 `backend/models/emotion/fer2013_best_model.pth`。
-API 文档位于 http://127.0.0.1:8001/docs 。
+线上会话与离线脚本统一由 `backend/src/config/model_catalog.py` 解析情绪权重：优先读取
+`backend/outputs/model_selection.json` 的当前选择，无记录时回退到 `resemotenet_fer2013.pth`
+（ResEmoteNet FER2013 权重，详见根目录 README）；旧自训权重 `fer2013_best_model.pth` 仍保留。
+`extract_features.py` 等离线脚本未显式传 `--emotion-model` 时同样跟随该选择，启动时打印实际
+权重，避免训练特征与线上推理分布分叉。情绪模型可在界面「工具 → 高级选项 → 模型切换」选择，
+选项由 `model_catalog.py` 扫描 `backend/models/emotion/` 得到，选择写入
+`backend/outputs/model_selection.json`，下次点击「开始分析」时由 `AnalysisSession.start()` 生效。新增同构权重只需放入该目录；
+新增全新架构在 `backend/src/app/emotion/adapters.py` 的 `ADAPTER_SPECS` 注册。
+服务接口：`GET /api/models`、`POST /api/models/selection`（详见根目录 README）。
+改动后端 Python 代码后必须重启后端（Vite 不会热更新 Python）；`start.ps1` 除 `/api/health`
+外还会探测 `/api/models`，发现只响应健康检查的旧进程会自动替换，避免模型切换弹窗拿到 404
+后误报「找不到权重」。API 文档位于 http://127.0.0.1:8001/docs 。
 
 ```powershell
 npm --prefix web-react run build

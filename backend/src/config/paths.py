@@ -7,7 +7,9 @@ DATA_ROOT = PROJECT_ROOT / "util" / "data"
 MODELS_ROOT = BACKEND_ROOT / "models"
 OUTPUTS_ROOT = BACKEND_ROOT / "outputs"
 EMOTION_MODELS = MODELS_ROOT / "emotion"
-DEFAULT_EMOTION_MODEL = EMOTION_MODELS / "fer2013_best_model.pth"
+# 线上情绪模型：ResEmoteNet FER2013 权重（来源 fuxian2/Models/fer2013_model.pth）。
+# 旧自训 CNN 权重 fer2013_best_model.pth 仍保留，改回此行即可回退。
+DEFAULT_EMOTION_MODEL = EMOTION_MODELS / "resemotenet_fer2013.pth"
 DLIB_MODELS = MODELS_ROOT / "dlib"
 DEFAULT_FACE_PREDICTOR = DLIB_MODELS / "shape_predictor_68_face_landmarks.dat"
 OPENPOSE_MODELS = MODELS_ROOT / "openpose"

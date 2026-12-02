@@ -1,102 +1,38 @@
-from backend.src.config.paths import EMOTION_MODELS, FER2013_ROOT, OUTPUTS_ROOT
-# use_model.py - 实时识别脚本
-import torch
-import torch.nn as nn
+"""线上情绪识别业务层。
+
+本模块只负责「人脸 ROI -> 推理 -> 结果平滑 -> 绘制」。网络结构、输入前处理、
+训练标签重映射与权重格式判别全部在 :mod:`adapters.py`（模型层）里；
+换模型只需切换 ``model_path``，业务代码无需改动。
+"""
+from backend.src.config.model_catalog import resolve_emotion_model
+# re-export：兼容既有脚本 ``from use_model import ImprovedEmotionCNN`` 等导入。
+from .adapters import (  # noqa: F401
+    EMOTIONS, RESEMOTE_TO_FER, ImprovedEmotionCNN, ResEmoteNet, build_adapter,
+)
 import cv2
-import numpy as np
-from collections import deque
+import torch
+from collections import Counter, deque
 import time
-import os
-
-
-# 模型定义（必须与训练时完全一致）
-class ImprovedEmotionCNN(nn.Module):
-    def __init__(self, num_classes=7):
-        super(ImprovedEmotionCNN, self).__init__()
-
-        self.conv1 = nn.Sequential(
-            nn.Conv2d(1, 64, kernel_size=3, padding=1),
-            nn.BatchNorm2d(64),
-            nn.ReLU(),
-            nn.Conv2d(64, 64, kernel_size=3, padding=1),
-            nn.BatchNorm2d(64),
-            nn.ReLU(),
-            nn.MaxPool2d(2, 2)
-        )
-
-        self.conv2 = nn.Sequential(
-            nn.Conv2d(64, 128, kernel_size=3, padding=1),
-            nn.BatchNorm2d(128),
-            nn.ReLU(),
-            nn.Conv2d(128, 128, kernel_size=3, padding=1),
-            nn.BatchNorm2d(128),
-            nn.ReLU(),
-            nn.MaxPool2d(2, 2)
-        )
-
-        self.conv3 = nn.Sequential(
-            nn.Conv2d(128, 256, kernel_size=3, padding=1),
-            nn.BatchNorm2d(256),
-            nn.ReLU(),
-            nn.Conv2d(256, 256, kernel_size=3, padding=1),
-            nn.BatchNorm2d(256),
-            nn.ReLU(),
-            nn.Conv2d(256, 256, kernel_size=3, padding=1),
-            nn.BatchNorm2d(256),
-            nn.ReLU(),
-            nn.MaxPool2d(2, 2)
-        )
-
-        self.conv4 = nn.Sequential(
-            nn.Conv2d(256, 512, kernel_size=3, padding=1),
-            nn.BatchNorm2d(512),
-            nn.ReLU(),
-            nn.Conv2d(512, 512, kernel_size=3, padding=1),
-            nn.BatchNorm2d(512),
-            nn.ReLU(),
-            nn.Conv2d(512, 512, kernel_size=3, padding=1),
-            nn.BatchNorm2d(512),
-            nn.ReLU(),
-            nn.MaxPool2d(2, 2)
-        )
-
-        self.global_avg_pool = nn.AdaptiveAvgPool2d((1, 1))
-
-        self.fc = nn.Sequential(
-            nn.Dropout(0.5),
-            nn.Linear(512, 256),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(256, num_classes)
-        )
-
-    def forward(self, x):
-        x = self.conv1(x)
-        x = self.conv2(x)
-        x = self.conv3(x)
-        x = self.conv4(x)
-        x = self.global_avg_pool(x)
-        x = x.view(x.size(0), -1)
-        x = self.fc(x)
-        return x
 
 
 class EmotionRecognizer:
-    def __init__(self, model_path=str(EMOTION_MODELS / 'fer2013_best_model.pth')):
+    """线上情绪识别器（业务层）。
+
+    ``build_adapter`` 按 checkpoint 结构自动选择适配器：ResEmoteNet FER2013
+    权重走 ``resemotenet``，旧自训权重走 ``cnn``。``backend`` 保留为适配器名，
+    供演示脚本与诊断输出使用，不参与任何业务分支。
+    """
+
+    def __init__(self, model_path=None):
         self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.emotions = ['angry', 'disgust', 'fear', 'happy', 'sad', 'surprise', 'neutral']
+        self.emotions = EMOTIONS
 
-        # 加载模型
-        self.model = ImprovedEmotionCNN(num_classes=7).to(self.device)
+        # 未显式指定时跟随前端当前选择，保证离线入口与线上会话使用同一权重。
+        model_path = str(resolve_emotion_model(model_path))
+        self.model = build_adapter(model_path, self.device)
+        self.backend = self.model.name
+        print(f"✓ 模型加载成功: {model_path} ({self.backend})")
 
-        if os.path.exists(model_path):
-            self.model.load_state_dict(torch.load(model_path, map_location=self.device))
-            print(f"✓ 模型加载成功: {model_path}")
-        else:
-            print(f"⚠️ 模型文件不存在: {model_path}")
-            return
-
-        self.model.eval()
         self.history = deque(maxlen=10)  # 平滑结果
 
         # 颜色映射
@@ -111,48 +47,28 @@ class EmotionRecognizer:
         }
 
     def preprocess_face(self, face_img):
-        """预处理面部图像"""
-        # 转换为灰度图
-        if len(face_img.shape) == 3:
-            gray = cv2.cvtColor(face_img, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = face_img
-
-        # 调整大小到48x48
-        resized = cv2.resize(gray, (48, 48))
-
-        # 归一化
-        normalized = resized.astype(np.float32) / 255.0
-
-        # 转换为tensor并添加维度
-        input_tensor = torch.FloatTensor(normalized).unsqueeze(0).unsqueeze(0)
-
-        return input_tensor.to(self.device)
+        """兼容旧调用：前处理委托给当前模型适配器。"""
+        return self.model.preprocess(face_img)
 
     def predict(self, face_img):
-        """预测情绪"""
+        """预测情绪，返回 (平滑后情绪, 置信度, 七类概率字典)。"""
         if face_img is None or face_img.size == 0:
             return None, None, None
 
-        # 预处理
-        input_tensor = self.preprocess_face(face_img)
-
-        # 推理
-        with torch.no_grad():
-            outputs = self.model(input_tensor)
-            probabilities = torch.softmax(outputs, dim=1)
-            predicted_idx = torch.argmax(probabilities, dim=1).item()
+        # 适配器已把 logits 重排为项目统一的 FER-2013 顺序。
+        logits = self.model.infer(face_img)
+        probabilities = torch.softmax(logits, dim=0)
+        predicted_idx = torch.argmax(probabilities).item()
 
         emotion = self.emotions[predicted_idx]
-        confidence = probabilities[0][predicted_idx].item()
+        confidence = probabilities[predicted_idx].item()
 
         # 获取所有情绪的概率
-        all_probs = {self.emotions[i]: probabilities[0][i].item()
+        all_probs = {self.emotions[i]: probabilities[i].item()
                      for i in range(len(self.emotions))}
 
         # 历史平滑
         self.history.append(emotion)
-        from collections import Counter
         smooth_emotion = Counter(self.history).most_common(1)[0][0]
 
         return smooth_emotion, confidence, all_probs

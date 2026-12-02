@@ -1,4 +1,9 @@
-"""Extract blink and emotion features before each attention probe."""
+"""Extract blink and emotion features before each attention probe.
+
+离线特征必须与线上推理使用同一个情绪权重：未显式传 ``--emotion-model`` 时
+跟随界面当前选择（``model_selection.json``），避免 ``prob_*`` 分布漂移导致
+走神分类器静默降精度。
+"""
 
 from __future__ import annotations
 
@@ -8,8 +13,9 @@ from pathlib import Path
 import cv2
 import pandas as pd
 
-from backend.src.app.mind_wandering.config import DEFAULT_EMOTION_MODEL, EMOTIONS
+from backend.src.app.mind_wandering.config import EMOTIONS
 from backend.src.app.mind_wandering.features.aggregation import aggregate_window
+from backend.src.config import model_catalog
 from backend.src.config.paths import DATA_ROOT
 
 
@@ -57,18 +63,29 @@ def extract_probe(video_path: Path, probe_sec: float, window_sec: float, sample_
     return aggregate_window(rows, window_sec)
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Extract paper-compatible features from probe windows")
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, default=DATA_ROOT / "processed" / "features.csv")
     parser.add_argument("--window-sec", type=float, default=5.0)
     parser.add_argument("--sample-fps", type=float, default=10.0)
-    parser.add_argument("--emotion-model", type=Path, default=DEFAULT_EMOTION_MODEL)
+    parser.add_argument("--emotion-model", type=Path, default=None,
+                        help="显式指定情绪权重；不传则跟随前端当前选择（model_selection.json）")
+    return parser
+
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
+    # 未显式指定时跟随当前选择，保证离线特征与线上会话使用同一权重。
+    emotion_model = model_catalog.resolve_emotion_model(args.emotion_model)
+    if not emotion_model.is_file():
+        parser.error(f"情绪模型不存在：{emotion_model}")
+    print(f"情绪模型：{emotion_model}")
     manifest = pd.read_csv(args.manifest)
     records = []
     for index, probe in manifest.iterrows():
-        features = extract_probe(Path(probe.video_path), float(probe.probe_time_sec), args.window_sec, args.sample_fps, args.emotion_model)
+        features = extract_probe(Path(probe.video_path), float(probe.probe_time_sec), args.window_sec, args.sample_fps, emotion_model)
         records.append({**probe.to_dict(), "window_sec": args.window_sec, **features})
         print(f"[{index + 1}/{len(manifest)}] {probe.subject_id} @ {probe.probe_time_sec}s")
     args.output.parent.mkdir(parents=True, exist_ok=True)

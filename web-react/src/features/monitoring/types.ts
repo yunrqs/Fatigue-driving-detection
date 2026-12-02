@@ -78,6 +78,37 @@ export interface ChartPoint {
   threshold: number | null;
 }
 
+/* —— 模型切换（当前仅 emotion 模块） —— */
+
+/** `backend/models/emotion/` 下的一个权重文件。 */
+export interface EmotionModelOption {
+  file: string;
+  size: number;
+  size_label: string;
+  /** 文件层面的可选用性；架构是否受支持在启动加载时才判定。 */
+  available: boolean;
+}
+
+/** `GET /api/models` 的响应。 */
+export interface EmotionModelCatalog {
+  module: 'emotion';
+  current: string;
+  default: string;
+  options: EmotionModelOption[];
+  /** 后端会话是否已加载模型（前端据此提示生效时机）。 */
+  session_active: boolean;
+  applies: 'next_start';
+}
+
+/** `POST /api/models/selection` 的响应。 */
+export interface ModelSelectionResult {
+  ok: boolean;
+  module: 'emotion';
+  current: string;
+  session_active: boolean;
+  applies: 'next_start';
+}
+
 /* —— 驾驶辅助（真实驾驶场景）相关类型 —— */
 
 /** 疲劳分级：无 / 轻度 / 中度 / 重度，用于 HUD 颜色与告警强弱。 */

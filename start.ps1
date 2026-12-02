@@ -14,6 +14,39 @@ function Test-BackendHealth {
     } catch { return $false }
 }
 
+function Test-BackendModelApi {
+    # Capability probe: an older process only answers /api/health, so a plain
+    # liveness check keeps reusing it and the model-switch dialog gets a 404.
+    # Treat only an explicit 404 as stale; other errors go through the normal
+    # health / startup flow below.
+    try {
+        $null = Invoke-WebRequest -Uri 'http://127.0.0.1:8001/api/models' -TimeoutSec 2 -UseBasicParsing
+        return $true
+    } catch {
+        $status = $null
+        if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+        return $status -ne 404
+    }
+}
+
+function Stop-StaleBackend {
+    # Locate the listener by port and kill its whole tree, so only this
+    # project's backend is replaced.
+    try {
+        $listenerIds = @(Get-NetTCPConnection -LocalPort 8001 -State Listen -ErrorAction Stop |
+            Select-Object -ExpandProperty OwningProcess -Unique)
+    } catch {
+        throw "Stale backend detected, but cannot locate the process on 8001: $($_.Exception.Message). Close it manually and rerun start.ps1."
+    }
+    foreach ($procId in $listenerIds) {
+        if ($procId -gt 0) { & taskkill.exe /T /F /PID $procId 2>&1 | Out-Null }
+    }
+    Start-Sleep -Milliseconds 800
+    if (Test-BackendHealth) {
+        throw 'Stale backend still holds port 8001. Close it manually and rerun start.ps1.'
+    }
+}
+
 function Stop-BackendProcess {
     param($Process)
     if (-not $Process) { return }
@@ -23,7 +56,14 @@ function Stop-BackendProcess {
     & taskkill.exe /T /F /PID $Process.Id 2>&1 | Out-Null
 }
 
-if (-not (Test-BackendHealth)) {
+$backendHealthy = Test-BackendHealth
+if ($backendHealthy -and -not (Test-BackendModelApi)) {
+    Write-Host 'Backend is an older build (missing /api/models); restarting it.'
+    Stop-StaleBackend
+    $backendHealthy = $false
+}
+
+if (-not $backendHealthy) {
     $backendPython = Join-Path $PSScriptRoot 'backend\.venv\Scripts\python.exe'
     $pythonExe = $backendPython
 
@@ -63,9 +103,12 @@ if (-not (Test-BackendHealth)) {
         if (Test-Path -LiteralPath $stderrLog) { Get-Content -LiteralPath $stderrLog -Tail 30 }
         throw "Backend did not become ready. See $stderrLog"
     }
+    if (-not (Test-BackendModelApi)) {
+        throw "Backend started but /api/models is unavailable. See $stderrLog"
+    }
     Write-Host "Backend started (PID $($backendProcess.Id)). Logs: $logDir"
 } else {
-    Write-Host 'Backend is already running.'
+    Write-Host 'Backend is already running (API contract OK).'
 }
 
 Write-Host 'Backend health OK: http://127.0.0.1:8001/api/health'

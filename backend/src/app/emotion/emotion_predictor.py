@@ -1,118 +1,24 @@
-from backend.src.config.paths import EMOTION_MODELS, FER2013_ROOT, OUTPUTS_ROOT
-# emotion_predictor.py
-import torch
-import torch.nn as nn
-from torchvision import transforms
+# emotion_predictor.py — 高级版演示，复用线上识别器，避免加载随机权重
 import cv2
-import numpy as np
 from collections import deque
 import time
 
 
 class EmotionPredictor:
-    """高精度情绪识别器"""
+    """单张图片情绪识别（复用线上 EmotionRecognizer，避免退化成随机权重）。"""
 
-    def __init__(self, model_path=str(EMOTION_MODELS / 'best_model.pth')):
-        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-        self.emotions = ['angry', 'disgust', 'fear', 'happy', 'sad', 'surprise', 'neutral']
+    def __init__(self, model_path=None):
+        from .use_model import EmotionRecognizer, EMOTIONS
 
-        # 加载模型
-        self.model = self._load_model(model_path)
-        self.model.eval()
-
-        # 数据预处理
-        self.transform = transforms.Compose([
-            transforms.ToTensor(),
-            transforms.Normalize(mean=[0.5, 0.5, 0.5], std=[0.5, 0.5, 0.5])
-        ])
-
-        # 历史结果平滑
-        self.history = deque(maxlen=10)
-
-        # 颜色映射
-        self.colors = {
-            'angry': (0, 0, 255),
-            'disgust': (0, 255, 255),
-            'fear': (255, 0, 255),
-            'happy': (0, 255, 0),
-            'sad': (255, 0, 0),
-            'surprise': (255, 255, 0),
-            'neutral': (200, 200, 200)
-        }
-
-    def _load_model(self, model_path):
-        """加载模型"""
-        from .train_model import ImprovedEmotionCNN
-
-        model = ImprovedEmotionCNN(num_classes=7).to(self.device)
-
-        try:
-            model.load_state_dict(torch.load(model_path, map_location=self.device))
-            print(f"✓ 模型加载成功: {model_path}")
-        except FileNotFoundError:
-            print(f"⚠️ 模型文件不存在: {model_path}")
-            print("将使用随机初始化的模型")
-        except Exception as e:
-            print(f"⚠️ 模型加载失败: {e}")
-
-        return model
-
-    def preprocess_face(self, face_img):
-        """预处理面部图像"""
-        # 转换为灰度图
-        if len(face_img.shape) == 3:
-            gray = cv2.cvtColor(face_img, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = face_img
-
-        # 调整大小
-        resized = cv2.resize(gray, (48, 48))
-
-        # 直方图均衡化（增强对比度）
-        equalized = cv2.equalizeHist(resized)
-
-        # 归一化
-        normalized = equalized / 255.0
-
-        # 转换为3通道
-        normalized = np.stack([normalized, normalized, normalized], axis=2)
-
-        return normalized
+        self.recognizer = EmotionRecognizer(model_path)
+        self.device = self.recognizer.device
+        self.emotions = EMOTIONS
+        self.colors = self.recognizer.colors
+        self.history = self.recognizer.history
 
     def predict(self, face_img):
-        """预测情绪"""
-        if face_img is None or face_img.size == 0:
-            return None, None
-
-        # 预处理
-        processed = self.preprocess_face(face_img)
-
-        # 转换为tensor
-        input_tensor = self.transform(processed).unsqueeze(0).to(self.device)
-
-        # 推理
-        with torch.no_grad():
-            outputs = self.model(input_tensor)
-            probabilities = torch.softmax(outputs, dim=1)
-            predicted_idx = torch.argmax(probabilities, dim=1).item()
-
-        # 获取结果
-        emotion = self.emotions[predicted_idx]
-        confidence = probabilities[0][predicted_idx].item()
-
-        # 获取所有情绪的概率
-        all_probs = {self.emotions[i]: probabilities[0][i].item()
-                     for i in range(len(self.emotions))}
-
-        # 历史平滑
-        self.history.append(emotion)
-        if len(self.history) > 0:
-            from collections import Counter
-            smooth_emotion = Counter(self.history).most_common(1)[0][0]
-        else:
-            smooth_emotion = emotion
-
-        return smooth_emotion, confidence, all_probs
+        """预测情绪，返回 (平滑后情绪, 置信度, 七类概率字典)。"""
+        return self.recognizer.predict(face_img)
 
     def draw_results(self, frame, face_rect, emotion, confidence, all_probs=None):
         """在图像上绘制结果"""
@@ -152,7 +58,7 @@ class EmotionPredictor:
 class RealTimeEmotionRecognizer:
     """实时情绪识别系统"""
 
-    def __init__(self, model_path=str(EMOTION_MODELS / 'best_model.pth')):
+    def __init__(self, model_path=None):
         self.predictor = EmotionPredictor(model_path)
         self.face_cascade = cv2.CascadeClassifier(
             cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
@@ -279,8 +185,8 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(description='高精度情绪识别系统')
-    parser.add_argument('--model', type=str, default=str(EMOTION_MODELS / 'best_model.pth'),
-                        help='模型文件路径')
+    parser.add_argument('--model', type=str, default=None,
+                        help='模型文件路径；不传则跟随前端当前选择（model_selection.json）')
     parser.add_argument('--image', type=str, help='单张图片识别')
     parser.add_argument('--camera', type=int, default=0, help='摄像头ID')
 

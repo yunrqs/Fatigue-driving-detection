@@ -19,10 +19,11 @@ interface Props {
   onToggleFaceMask: (checked: boolean) => void;
   onToggleCollapsed: () => void;
   onCamera: () => void;
-  onStart: () => void;
-  onPause: () => void;
+  onToggleAnalysis: () => void;
+  runSeconds: number;
   onReset: () => void;
   onCapture: () => void;
+  onVideoTest: () => void;
   muted: boolean;
   onToggleMuted: () => void;
   nightMode: boolean;
@@ -32,6 +33,7 @@ interface Props {
   onEndTrip: () => void;
   view: 'camera' | 'data';
   onViewChange: (view: 'camera' | 'data') => void;
+  onOpenModelSwitch: () => void;
 }
 
 function ControlGroup({ id, label, icon, children, className = '' }: {
@@ -60,7 +62,9 @@ export default function Sidebar(props: Props) {
   const { gaze } = props;
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const cameraLabel = props.cameraLoading ? '正在开启摄像头' : props.cameraOn ? '关闭摄像头' : '开启摄像头';
-  const analysisLabel = props.modelLoading ? '正在加载模型' : props.analyzing ? '识别运行中' : '开始识别';
+  const analysisLabel = props.modelLoading ? '正在加载模型' : props.analyzing ? '停止分析' : '开始分析';
+  const runMinutes = String(Math.floor(props.runSeconds / 60)).padStart(2, '0');
+  const runClock = `${runMinutes}:${String(props.runSeconds % 60).padStart(2, '0')}`;
   const gazeOn = gaze.status === 'running' || gaze.status === 'loading';
   const gazeLabel = gaze.status === 'loading' ? '加载中' : gazeOn ? '已开启' : '已关闭';
 
@@ -81,11 +85,16 @@ export default function Sidebar(props: Props) {
       <ControlGroup id="capture-controls" label="采集控制" icon="camera">
         <SideButton icon="camera" className={props.cameraOn ? '' : 'primary'} onClick={props.onCamera}
           disabled={props.cameraLoading} aria-label={cameraLabel} title={cameraLabel}>{cameraLabel}</SideButton>
-        <SideButton icon="play" className={props.analyzing ? 'active' : ''} onClick={props.onStart}
-          disabled={!props.cameraOn || props.analyzing || props.modelLoading || props.resetting}
-          aria-label={analysisLabel} title={analysisLabel}>{analysisLabel}</SideButton>
-        <SideButton icon="pause" onClick={props.onPause} disabled={!props.analyzing}
-          aria-label="暂停分析" title="暂停分析">暂停分析</SideButton>
+        <button type="button" className={`side-button${props.analyzing ? ' primary' : ''}`}
+          aria-pressed={props.analyzing} onClick={props.onToggleAnalysis}
+          disabled={!props.cameraOn || props.modelLoading || props.resetting}
+          aria-label={analysisLabel} title={analysisLabel}>
+          <Icon name={props.analyzing ? 'pause' : 'play'} />
+          <span className="button-label">{props.analyzing ? '停止分析' : '开始分析'}</span>
+          {props.analyzing && <span className="switch-badge" aria-hidden="true">{runClock}</span>}
+        </button>
+        <SideButton icon="image" onClick={props.onCapture} disabled={!props.cameraOn}
+          aria-label="保存截图" title="保存截图">保存截图</SideButton>
       </ControlGroup>
       <ControlGroup id="gaze-controls" label="视线预测" icon="eye">
         <button type="button" className="gaze-switch" role="switch" aria-label="视线预测"
@@ -161,8 +170,11 @@ export default function Sidebar(props: Props) {
           <SideButton icon="chart" className={props.view === 'data' ? 'active' : ''}
             aria-pressed={props.view === 'data'} onClick={() => props.onViewChange('data')}
             aria-label="切换到数据面板" title="切换到数据面板">数据面板</SideButton>
+          <SideButton icon="model" onClick={props.onOpenModelSwitch}
+            aria-label="模型切换" title="切换 emotion 模块所用模型（下次开始分析时生效）">模型切换</SideButton>
         </div>}
-        <SideButton icon="image" onClick={props.onCapture} disabled={!props.cameraOn} aria-label="保存截图" title="保存截图">保存截图</SideButton>
+        <SideButton icon="image" onClick={props.onVideoTest} disabled={props.cameraLoading}
+          aria-label="载入视频测试" title="载入视频测试（将替换当前画面源）">载入视频测试</SideButton>
         <SideButton icon="reset" onClick={props.onReset} disabled={props.resetting || props.modelLoading} aria-label="重置统计" title="重置统计">
           {props.resetting ? '正在重置' : '重置统计'}
         </SideButton>

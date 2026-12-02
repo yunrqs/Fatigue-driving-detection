@@ -119,9 +119,48 @@ weighted-F1、逐类指标和混淆矩阵。
 缺少它们时会提示。运行期间保持启动窗口打开，正常退出可按 `Ctrl+C`。
 依赖清单变化时会重新安装；安装失败后可直接重试。需要重新执行依赖安装时运行 `setup.cmd -Reinstall`。
 
-**分发时必须包含 `backend/models/emotion/fer2013_best_model.pth` 和整个
-`web-react/public/mediapipe/` 目录。** 模型权重被 `.gitignore` 排除，通过 Git 下载源码时需另行提供。
+**分发时必须包含 `backend/models/emotion/` 下至少一个情绪权重（默认
+`resemotenet_fer2013.pth`，约 321 MB）和整个 `web-react/public/mediapipe/` 目录。**
+模型权重被 `.gitignore` 排除，通过 Git 下载源码时需另行提供。
 不要打包或复制 `.venv`、`node_modules`，它们由脚本在目标电脑生成。
+
+线上情绪模型已替换为 **ResEmoteNet**（来源：`fuxian2/Models/fer2013_model.pth`，FER2013
+checkpoint，论文报告测试准确率 79.79%）。其权重为 `{'model_state_dict': ...}` 格式、输入
+64×64 三通道灰度图、输出标签顺序为 happy/surprise/sad/anger/disgust/fear/neutral。
+`backend/src/app/emotion/use_model.py` 负责把输出重排为项目统一的
+angry/disgust/fear/happy/sad/surprise/neutral 顺序，下游疲劳权重与走神融合逻辑无需改动。
+旧自训权重 `fer2013_best_model.pth` 仍保留：把 `backend/src/config/paths.py` 的
+`DEFAULT_EMOTION_MODEL` 改回该文件即可回退；`train_with_fer2013.py` 的重训产物也写入该旧文件名，
+不会覆盖线上默认权重。
+
+### 在界面切换情绪模型
+
+情绪识别的**业务层**（`use_model.py`）与**模型层**（`adapters.py`）已分离：业务层只调用
+`EmotionModel.infer(roi)`，网络结构、输入前处理与标签重映射都在模型层。
+把与已支持架构同构的新权重放进 `backend/models/emotion/` 后，无需改任何业务代码即可使用。
+
+侧边栏「工具 → 高级选项 → 模型切换」打开弹窗，只显示 `emotion` 一行，用下拉框选择权重。
+选择保存在 `backend/outputs/model_selection.json`，**下次点击「开始分析」时生效**：服务端
+`AnalysisSession.start()` 对比已加载模型与已保存选择，不一致才释放旧模型并重新加载，
+因此运行中保存不会打断当前分析，重复点击开始也不会重复加载 321 MB。
+
+接口：`GET /api/models` 返回当前模型与可选清单，`POST /api/models/selection` 保存选择
+（只接受纯文件名，路径越界返回 400）。当前仅支持 emotion 模块；dlib 与 openpose 的模型
+不在此清单内，其加载链路未改动。
+
+**排障**：弹窗提示「无法读取模型清单」表示 `GET /api/models` 请求失败——后端未启动，
+或后端仍是改动前的旧进程（只响应 `/api/health`），**不是权重文件缺失**。重新运行
+`start.ps1` 即可：它会额外探测 `/api/models`，识别旧版本进程并自动结束后拉起新版本。
+只有提示「未找到可用权重」才是 `backend/models/emotion/` 里确实没有 `.pth/.pt` 文件。
+
+**扩展新架构**：若新权重不属于 ResEmoteNet / 旧自训 CNN，需要在
+`backend/src/app/emotion/adapters.py` 的 `ADAPTER_SPECS` 注册签名判别器与适配器工厂——
+这是模型层的扩展，业务层 `use_model.py` 与 `monitoring/service.py` 仍无需改动。
+切换模型会改变情绪概率分布，**用旧模型提取的特征 CSV 不能混用，重训走神分类器前须重新提取**。
+为避免线上会话与离线提特征分叉，`backend/src/config/model_catalog.py` 的
+`resolve_emotion_model()` 是所有离线入口的统一模型来源：未显式传 `--emotion-model` /
+`--model` 时一律跟随 `model_selection.json` 的当前选择，并在启动时打印实际权重路径；
+需要固定模型做对照实验时显式传路径覆盖。
 
 `backend/models/dlib/shape_predictor_68_face_landmarks.dat`（dlib 68 点关键点，约 95 MB）
 同样不在版本库中，无需手动准备：`setup.cmd` 会提前下载，点“开始识别”时若仍缺失也会自动补全并解压。
@@ -260,7 +299,10 @@ python -m backend.src.app.mind_wandering.features.extract_features `
 `--sample-fps 10` 用于降低情绪网络推理开销；眨眼检测对采样率敏感。如果设备性能允许且
 需要更接近原始 30 FPS，应改成 `--sample-fps 30`。不同采样率的结果不能直接混合训练。
 
-默认情绪权重为 `backend/models/emotion/fer2013_best_model.pth`，也可通过 `--emotion-model` 指定。
+离线提特征默认**跟随界面当前选择**：未显式指定时与线上会话使用同一情绪权重（选择记录在
+`backend/outputs/model_selection.json`，无记录时回退到 `resemotenet_fer2013.pth`），启动时打印
+所用模型路径。做对照实验需固定模型时用 `--emotion-model` 显式指定；网页界面的模型切换见
+上文「在界面切换情绪模型」。
 
 ## 8. 通用训练与评估
 
@@ -323,7 +365,8 @@ npm --prefix web-react run test:unit
 npm --prefix web-react run test:e2e
 ```
 
-接口测试不加载大型模型；浏览器测试使用虚拟摄像头和模拟响应。
+接口测试需先安装 `backend/requirements-dev.txt`（starlette 1.x 的 TestClient 依赖 httpx2）；
+接口测试不加载大型模型，浏览器测试使用虚拟摄像头和模拟响应。
 
 ## 12. 已知限制
 
@@ -331,6 +374,12 @@ npm --prefix web-react run test:e2e
 - MWDET 没有人脸视频，真实数据实验不能使用 FER 情绪模块或 EAR 眨眼模块。
 - MWDET 的 WebGazer 数据约为 5 Hz，样本仅来自 13 名计算机背景参与者，泛化能力有限。
 - FER-2013 在真实网课光照、姿态和人群上的领域偏移可能降低情绪特征质量。
+- ResEmoteNet 约 8024 万参数、权重约 321 MB，CPU 单帧推理约 16 ms（旧自训 CNN 约 4 ms）；
+  低配设备实时帧率会下降。新旧模型的概率分布不同，用旧模型提取的特征 CSV 不能与新模型结果混用，
+  重新训练走神分类器前需重新提取情绪特征。
+- 界面切换模型后下一次「开始分析」会重新加载权重并重建 MediaPipe / dlib 资源，本次启动
+  会有明显加载延迟；运行中保存选择不会即时生效。清单只做文件层校验，架构是否受支持在
+  启动加载时才判定，选中不兼容权重会在「开始分析」时报错，可改回原模型重试。
 - 面部行为只能提供走神概率，不能证明一个人的主观心理状态。
 - 眼镜、遮挡、摄像头帧率、光线和人脸检测失败会影响 EAR 与眨眼率。
 - 模型不能用于考试监控、惩罚或高风险人员评估。

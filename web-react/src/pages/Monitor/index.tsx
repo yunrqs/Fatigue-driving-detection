@@ -5,10 +5,11 @@ import Sidebar from '../../features/monitoring/components/Sidebar';
 import ResultPanels from '../../features/monitoring/components/ResultPanels';
 import DriverHud from '../../features/monitoring/components/DriverHud';
 import TripSummaryModal from '../../features/monitoring/components/TripSummaryModal';
+import ModelSwitchModal from '../../features/monitoring/components/ModelSwitchModal';
 import Icon from '../../components/Icon';
 import type {
-  AnalysisResult, ChartPoint, DriverEvent, Emotion, FatigueAssessment, FatigueLevel,
-  Sensitivity, TripSummary,
+  AnalysisResult, ChartPoint, DriverEvent, Emotion, EmotionModelCatalog, FatigueAssessment,
+  FatigueLevel, Sensitivity, TripSummary,
 } from '../../features/monitoring/types';
 import { RiskLeveler, SENSITIVITY_CONFIG } from '../../features/monitoring/fatigueScoring';
 import { playAlarm, playChime, primeAudio, speak } from '../../features/monitoring/alerts';
@@ -187,6 +188,13 @@ export default function App() {
   const [driveSeconds, setDriveSeconds] = useState(0);
   const [events, setEvents] = useState<DriverEvent[]>([]);
   const [tripSummary, setTripSummary] = useState<TripSummary | null>(null);
+
+  // 模型切换弹窗：清单从后端拉取，选择保存后在下次「开始分析」时生效。
+  const [modelSwitchOpen, setModelSwitchOpen] = useState(false);
+  const [modelCatalog, setModelCatalog] = useState<EmotionModelCatalog | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [modelError, setModelError] = useState('');
+  const [modelNotice, setModelNotice] = useState('');
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const gaze = useGazePrediction(videoRef, cameraOn);
@@ -690,6 +698,41 @@ export default function App() {
     void resetStats();
   }
 
+  async function openModelSwitch() {
+    setModelSwitchOpen(true);
+    setModelError('');
+    setModelNotice('');
+    setModelBusy(true);
+    try {
+      setModelCatalog(await api.getModelCatalog());
+    } catch (error) {
+      // 清掉旧清单，避免接口失败时把上一次的结果当成当前目录状态展示。
+      setModelCatalog(null);
+      setModelError(errorMessage(error));
+    } finally {
+      setModelBusy(false);
+    }
+  }
+
+  async function saveModelSelection(file: string) {
+    if (modelBusy) return;
+    setModelBusy(true);
+    setModelError('');
+    setModelNotice('');
+    try {
+      const result = await api.selectEmotionModel(file);
+      setModelCatalog((previous) => previous
+        ? { ...previous, current: result.current, session_active: result.session_active }
+        : previous);
+      setModelNotice(`已选择 ${result.current}，下次开始分析时生效。`);
+      notify(`已保存模型选择：${result.current}，下次开始分析时生效。`);
+    } catch (error) {
+      setModelError(errorMessage(error));
+    } finally {
+      setModelBusy(false);
+    }
+  }
+
   function saveCapture() {
     if (!(streamRef.current || videoUrlRef.current) || !videoRef.current) return;
     try {
@@ -736,15 +779,19 @@ export default function App() {
     <Sidebar cameraOn={cameraOn} cameraLoading={cameraLoading} modelLoading={modelLoading}
       gaze={gaze} collapsed={sidebarCollapsed} onToggleCollapsed={() => setSidebarCollapsed(value => !value)}
       serviceOnline={service.online} serviceText={service.text}
-      analyzing={analyzing} resetting={resetting} onCamera={toggleCamera} onStart={startAnalysis}
-      onPause={pauseAnalysis} onReset={resetStats} onCapture={saveCapture}
+      analyzing={analyzing} resetting={resetting} onCamera={toggleCamera}
+      onToggleAnalysis={() => (analyzing ? pauseAnalysis() : void startAnalysis())}
+      runSeconds={driveSeconds}
+      onReset={resetStats} onCapture={saveCapture}
+      onVideoTest={() => videoFileInputRef.current?.click()}
       showPoseKeypoints={showPoseKeypoints} onTogglePoseKeypoints={setShowPoseKeypoints}
       faceMaskEnabled={faceMaskEnabled} onToggleFaceMask={setFaceMaskEnabled}
       muted={muted} onToggleMuted={() => setMuted(value => !value)}
       nightMode={nightMode} onToggleNightMode={() => setNightMode(value => !value)}
       sensitivity={sensitivity} onSensitivityChange={setSensitivity}
       onEndTrip={endTrip}
-      view={view} onViewChange={setView} />
+      view={view} onViewChange={setView}
+      onOpenModelSwitch={() => void openModelSwitch()} />
     <main className="workspace">
       <header className="topbar">
         <div><p className="eyebrow">FOCUSLENS / 视觉状态实验台</p><h1>情绪与眨眼监测</h1></div>
@@ -766,11 +813,6 @@ export default function App() {
             <div className={`video-placeholder${cameraOn ? ' hidden' : ''}`}>
               <div className="scan-symbol"><Icon name="camera" /></div><strong>摄像头尚未开启</strong>
               <p>点击左侧「开启摄像头」开始采集</p>
-              <p className="video-fallback-hint">摄像头不可用时，可载入本地视频测试</p>
-              <button type="button" className="video-fallback-btn" disabled={cameraLoading}
-                onClick={() => videoFileInputRef.current?.click()}>
-                <Icon name="image" />载入视频测试
-              </button>
               <input ref={videoFileInputRef} type="file" accept="video/*" hidden
                 onChange={loadVideoFile} aria-label="选择本地视频文件" />
             </div>
@@ -789,6 +831,18 @@ export default function App() {
       </section>
       <p className={`toast${toast.message ? ' show' : ''}${toast.error ? ' error' : ''}`} role="status">{toast.message}</p>
       {tripSummary && <TripSummaryModal summary={tripSummary} onClose={() => setTripSummary(null)} />}
+      {modelSwitchOpen && (
+        <ModelSwitchModal
+          catalog={modelCatalog ?? {
+            module: 'emotion', current: '', default: '', options: [],
+            session_active: analyzing, applies: 'next_start',
+          }}
+          busy={modelBusy} error={modelError} notice={modelNotice}
+          loadFailed={modelCatalog === null && Boolean(modelError)}
+          onSave={(file) => void saveModelSelection(file)}
+          onRetry={() => void openModelSwitch()}
+          onClose={() => setModelSwitchOpen(false)} />
+      )}
     </main>
   </div>;
 }

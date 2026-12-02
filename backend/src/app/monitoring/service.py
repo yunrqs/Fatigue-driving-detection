@@ -9,8 +9,8 @@ from dataclasses import asdict
 
 import numpy as np
 
+from backend.src.config import model_catalog
 from backend.src.config.model_assets import resolve_face_predictor
-from backend.src.config.paths import DEFAULT_EMOTION_MODEL
 from backend.src.app.mind_wandering.fusion import AttentionEngine, FrameSample
 
 # 情绪 -> 疲劳 的映射规则参数（与 BodyRecognitionConfig 相互独立的融合参数）。
@@ -38,6 +38,8 @@ class AnalysisSession:
         self.blink_detector = None
         self.emotion_recognizer = None
         self.fatigue_detector = None
+        # 当前会话已加载的情绪权重文件名，用于判断选择是否变化。
+        self._emotion_model_file = None
         # 人脸框与情绪 ROI 复用疲劳检测器的 dlib 检测结果，不再单独跑 Haar 级联。
         # 代际计数：close() 递增，用于放弃"关闭过程中加载完成"的陈旧模型。
         self._generation = 0
@@ -60,8 +62,13 @@ class AnalysisSession:
         # 加载可能包含 95 MB 模型下载，耗时数十秒。用独立锁串行化加载，
         # 全程不占用 self.lock，避免阻塞正在进行的 analyze/health/reset。
         with self._load_lock:
-            if self.ready:
+            # 读取持久化的模型选择。选择变化时先释放旧模型再加载，使前端
+            #「停止分析 -> 开始分析」即可生效；选择未变时不重复载入 321 MB 权重。
+            model = model_catalog.selected_emotion_model()
+            if self.ready and self._emotion_model_file == model.name:
                 return
+            if self.ready:
+                self.close()
             # 记录进入加载时的代际，发布前若已被 close() 递增则丢弃模型。
             generation_at_start = self._generation
             from backend.src.app.blink_detection.blink_detector import BlinkDetector
@@ -70,7 +77,6 @@ class AnalysisSession:
             from backend.src.app.bodyrecognition.fatigue_detector import FatigueDetector
             from backend.src.app.bodyrecognition.config import BodyRecognitionConfig
 
-            model = DEFAULT_EMOTION_MODEL
             if not model.is_file():
                 raise FileNotFoundError(f"情绪模型不存在：{model}")
             # dlib 关键点模型（OpenFace 疲劳检测依赖）不在版本库中，缺失时这里会自动
@@ -101,6 +107,7 @@ class AnalysisSession:
                 self.blink_detector = detector
                 self.emotion_recognizer = recognizer
                 self.fatigue_detector = fatigue
+                self._emotion_model_file = model.name
                 self.started_at = time.monotonic()
 
     def close(self) -> None:
@@ -112,6 +119,7 @@ class AnalysisSession:
                 self.blink_detector.close()
             self.blink_detector = None
             self.emotion_recognizer = None
+            self._emotion_model_file = None
             if self.fatigue_detector is not None:
                 self.fatigue_detector.close()
             self.fatigue_detector = None

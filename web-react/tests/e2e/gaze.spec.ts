@@ -3,8 +3,10 @@ import { expect, test } from './fixtures';
 test('本地 FaceMesh 运行文件可加载，空白摄像头不会产生虚假落点', async ({ page }) => {
   test.setTimeout(60000);
   const remoteRequests: string[] = [];
+  // 从运行配置取本地 origin，避免把 dev server 端口硬编码在断言里。
+  const localOrigin = new URL(test.info().project.use.baseURL ?? 'http://127.0.0.1:5173').origin;
   page.on('request', request => {
-    if (!request.url().startsWith('http://127.0.0.1:5173') && !request.url().startsWith('data:')) remoteRequests.push(request.url());
+    if (!request.url().startsWith(localOrigin) && !request.url().startsWith('data:')) remoteRequests.push(request.url());
   });
   await page.route('**/api/**', route => route.fulfill({ status: 503, json: { detail: 'offline' } }));
   await page.goto('/');
@@ -85,7 +87,7 @@ test('模型加载失败可重试且不影响其他分析', async ({ page }) => 
   await page.getByRole('switch', { name: '视线预测' }).click();
   await expect(page.locator('.gaze-panel')).toContainText('视线模型加载失败');
   await expect(page.getByRole('switch', { name: '视线预测' })).toBeEnabled();
-  await expect(page.getByRole('button', { name: '开始识别', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '开始分析', exact: true })).toBeEnabled();
   await expect(page.locator('.gaze-dot')).toHaveCount(0);
 });
 
