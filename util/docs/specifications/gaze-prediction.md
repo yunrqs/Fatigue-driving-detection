@@ -1,22 +1,21 @@
-# 独立视线预测
+# 后端视线预测与校准
 
-打开应用并开启摄像头，点击「开始视线预测」。模型在浏览器内加载，无需启动
-情绪识别后端。视线预测和情绪/眨眼识别共用 Monitor 持有的 MediaStream 与 video，
-各自独立启停；关闭摄像头会停止两条流程并清除视线校准。
+视线推理由 FastAPI 后端的 GazeFollower 执行。前端仍持有摄像头帧，通过
+`/api/analyze` 上传，与疲劳和情绪分析共用同一帧；校准界面将图像帧和屏幕归一化
+目标坐标发给后端。后端返回视口归一化的视线坐标，视口外预测保留原值，供展示和分心评估。
 
-## 校准及验证
+## 驾驶校准
 
-1. 若需要覆盖整个显示区域，先点击「切换全屏」。
-2. 点击「开始视线校准」，保持头部、座位和照明稳定。
-3. 按顺序注视 16 个点，每点点击 5 次；移到新目标后等待至少 0.5 秒。
-   只有新取得的、300 ms 内的有效眼部样本才计数。鼠标只是校准确认输入。
-4. 校准结束后自动显示 5 个独立验证点，每个注视 3 秒，无需点击。
-   每点前 0.8 秒留给视线移动，剩余时间采集真实预测。验证样本不参与训练。
-5. 显示平均欧氏距离误差（CSS 像素）和有效采样率。任一点不足 3 个有效
-   样本时不显示误差数值。该结果不是医学精度或走神分类准确率。
+点击「开始驾驶」后，页面自动进入全屏并启动校准，无需单独打开校准模块。保持头部、座位和
+照明稳定，按目标点顺序注视即可，无需点击。后端使用 GazeFollower 原生
+`CalibrationController` 的目标序列和自动采样模式；控制器自动采集各点的有效视线特征，
+然后由 `MultivariateRidgeCalibration` 拟合视线模型。
 
-窗口尺寸、全屏状态改变会使校准失效。暂停保留已完成的校准；校准中断需要
-重做。浏览器刷新不恢复旧样本。头部位置明显改变后应手动重新校准。
+校准完成后自动开始播放驾驶演示视频，并用同步的 GazeFollower 注视点和视频帧运行 EyeCue。
+EyeCue 分心概率达到 40% 时判定为分心，语音提示“请专心驾驶”，HUD 仅显示“请勿走神”。
+疲劳与分心互相独立；疲劳由 EyeCue 注意力、眼部/肢体和情绪信号加权融合判定。按 Esc
+退出全屏并停止驾驶流程。座位或头部位置明显改变后，停止并重新开始驾驶以重新校准；
+服务重启会清除校准。
 
 ## 数据与边界
 
@@ -26,17 +25,24 @@ CSS 像素，原点在左上角，不是操作系统桌面坐标，也不是摄�
 归一化坐标按视口宽高计算，区域外预测保留原值，不截断伪装成边缘落点。
 界面和对外结果使用同一滤波坐标。标记不拦截事件，不控制鼠标、不自动点击。
 
-摄像头原始帧不镜像地送入 FaceMesh 和眼部裁剪；已有预览的 CSS 镜像只影响显示。
-视线功能不上传或持久化画面、眼部样本与坐标，不自动调用走神分类器。
+摄像头帧仅在监测和校准请求期间传输到本机 FastAPI 后端，不持久化。
+视线功能不自动调用离线 MWDET 分类器。
 普通摄像头的实际误差依赖个人、光照和头部姿态，需真人校准验证。
 
 ## 实现与部署
 
-- `web-react/src/features/gaze/core` 提取 WebGazer 灰度眼部图像特征和加权岭回归。
-- `web-react/src/features/gaze/services/gazeService.ts` 负责本地 FaceMesh、单次串行推理、校准及资源释放。
-- `web-react/src/features/gaze/hooks/useGazePrediction.ts` 管理独立状态、旧结果失效及 React 生命周期。
-- 首次启用才加载算法模块和本地模型，无额外 npm/Python 依赖。
-- `public/mediapipe/face_mesh` 随 Vite 构建进入 dist；FastAPI 托管 `/mediapipe`。
-- 浏览器需支持摄像头、WebAssembly 和 WebGL，通过 localhost/127.0.0.1 或 HTTPS 使用。
+- `backend/src/algorithms/gaze_following/engine.py` 载入 FaceLandmarker 与 GazeFollower MNN 模型，
+  并通过 GazeFollower 原生 `CalibrationController` 和 `MultivariateRidgeCalibration`
+  执行自动校准与后端推理。
+- `backend/src/algorithms/gaze_following/eyecue.py` 启动相邻 `eyecue.code` 项目中的
+  `.venv312` Python、EyeCue 流式推理脚本和 checkpoint；驾驶页面按视频帧同步提交 GazeFollower
+  注视点。
+- `backend/src/algorithms/gaze_following/distraction.py` 基于 5 秒滑动窗融合视线偏离、
+  周边注视停滞、dlib 头姿和 attention 信号。
+- `web-react/src/features/gaze/hooks/useGazePrediction.ts` 负责校准请求和后端结果展示，
+  不在浏览器端执行模型推理。
+- 后端运行依赖 `MNN`、`pygame`、`screeninfo`、`mediapipe`；模型文件在
+  `driver-gaze-demo/GazeFollower/gazefollower/res/model_weights/`。
+- 浏览器需支持摄像头，通过 localhost/127.0.0.1 或 HTTPS 使用。
 
-原项目仍保留作参考，应用不引用其演示入口。来源、许可证及改动见 core/README.md。
+旧 WebGazer 浏览器实现仍保留作参考，但当前应用不导入其服务或算法实现。

@@ -46,46 +46,6 @@ function routeApi(page: Page, withResult = false) {
   });
 }
 
-// 人脸遮挡开关：默认开启；两种状态下的截图导出都不应引入页面错误。
-// 演示/调试、虚拟摄像头场景需要看原始画面时，按约定在测试里显式关闭开关。
-test('人脸遮挡默认开启，可关闭，截图导出在两种状态下都不报错', async ({ page }) => {
-  const errors: string[] = [];
-  page.on('pageerror', (error) => errors.push(error.message));
-  await routeApi(page);
-  await page.goto('/');
-
-  const maskToggle = page.getByRole('checkbox', { name: '遮挡人脸' });
-  await expect(maskToggle).toBeChecked(); // 首次进入默认开启
-
-  await page.getByRole('button', { name: '开启摄像头' }).click();
-  await expect(page.getByRole('button', { name: '保存截图' })).toBeEnabled();
-  // 等 overlay effect 完成一次绘制，再构造导出竞态。
-  await expect.poll(async () => (await overlayStats(page))!.opaque, { timeout: 10000 }).toBeGreaterThan(0);
-
-  // C2 证据：故意清空 overlay（模拟 passive effect 尚未执行、或刚被命令式清空），
-  // 保存截图必须同步重绘遮挡，overlay 重新变为大面积不透明，导出才不会拿到真脸。
-  await page.evaluate(() => {
-    const c = document.getElementById('overlay') as HTMLCanvasElement;
-    c.getContext('2d')!.clearRect(0, 0, c.width, c.height);
-  });
-  expect((await overlayStats(page))!.opaque).toBe(0);
-
-  let download = page.waitForEvent('download');
-  await page.getByRole('button', { name: '保存截图' }).click();
-  expect((await download).suggestedFilename()).toMatch(/^focuslens-.*\.jpg$/);
-  const afterSave = await overlayStats(page);
-  expect(afterSave!.opaque / afterSave!.total).toBeGreaterThan(0.5); // 同步重绘生效
-
-  // 显式关闭遮挡开关，恢复原有画面标注与导出行为。
-  await maskToggle.uncheck();
-  await expect(maskToggle).not.toBeChecked();
-  download = page.waitForEvent('download');
-  await page.getByRole('button', { name: '保存截图' }).click();
-  expect((await download).suggestedFilename()).toMatch(/^focuslens-.*\.jpg$/);
-
-  expect(errors).toEqual([]);
-});
-
 // W2：遮挡开启时 overlay 指定区域存在不透明像素，关闭后不再有大面积不透明填充。
 test('遮挡开启时 overlay 大面积不透明，关闭后不再有大面积不透明填充', async ({ page }) => {
   const errors: string[] = [];

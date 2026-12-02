@@ -199,4 +199,4 @@ PYTHONPATH=. backend/.venv/Scripts/python.exe -m backend.src.app.mind_wandering.
 | P0 | 真实摄像头跑一次长会话 | 检验校准在真人上的收敛速度，当前只在合成信号上验证过 |
 | P1 | 伪标签落盘 | 把 `attention` 判决与窗口特征一并写 CSV，构成自采训练集 |
 | P1 | 权重校准 | 有数据后用网格搜索替换先验权重 |
-| P2 | 接入视线信号 | `_combine_fatigue` 的 `gaze_drowsy` 仍为 TODO |
+| P2 | 接入视线信号 | 已由后端 GazeFollower 与 DistractionAssessor 评估；分心不再并入 `gaze_drowsy` 疲劳字段 |

@@ -13,7 +13,7 @@ function getAudioContext(): AudioContext | null {
   }
 }
 
-// 在用户手势（如点击「开始识别」）内调用，提前创建并激活 AudioContext。
+// 在用户手势（如点击「开始分析」）内调用，提前创建并激活 AudioContext。
 // 浏览器自动播放策略要求音频上下文必须由用户手势解锁，否则后续告警音会被静音。
 export function primeAudio(): void {
   getAudioContext();

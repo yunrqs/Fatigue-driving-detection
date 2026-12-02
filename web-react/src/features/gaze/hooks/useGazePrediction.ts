@@ -1,123 +1,170 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import type { GazeFrame, ValidationResult } from '../types';
-import type { GazeService } from '../services/gazeService';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import * as api from '../../monitoring/api';
+import type {
+  BackendGazeResult,
+  GazeCalibrationTarget,
+} from '../../monitoring/types';
+import type { GazeFrame } from '../types';
 
 const emptyFrame: GazeFrame = { point: null, faceDetected: false, fps: 0 };
-export function useGazePrediction(video: RefObject<HTMLVideoElement | null>, cameraOn: boolean) {
-  const service = useRef<GazeService | null>(null);
-  const epoch = useRef(0);
-  // gazeService 每 50ms 回调一次。高频帧先写入 ref，再节流发布到 React state，
-  // 避免 20fps 的 setFrame 驱动整个 App（Sidebar、ResultPanels 等）重渲染。
-  // 落点有无 / 人脸有无这类状态切换立即发布，保证界面反馈不被节流延迟。
-  const frameRef = useRef<GazeFrame>(emptyFrame);
-  const lastPublishRef = useRef(0);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'running' | 'paused' | 'error'>('idle');
+const CALIBRATION_TIMEOUT_MS = 58_000;
+
+export function useGazePrediction(
+  cameraOn: boolean,
+  analyzing: boolean,
+  nativeGazeSession = false,
+) {
+  const [status, setStatus] = useState<'idle' | 'running' | 'paused' | 'error'>('idle');
   const [frame, setFrame] = useState<GazeFrame>(emptyFrame);
   const [calibrated, setCalibrated] = useState(false);
   const [calibrating, setCalibrating] = useState(false);
-  const [validating, setValidating] = useState(false);
-  const [validation, setValidation] = useState<ValidationResult | null>(null);
-  const [showPoint, setShowPoint] = useState(true);
-  const [message, setMessage] = useState('开启摄像头后，可独立启动视线预测。');
+  const [calibrationTarget, setCalibrationTarget] = useState<GazeCalibrationTarget | null>(null);
+  const [showPoint, setShowPoint] = useState(false);
+  const [message, setMessage] = useState('开始驾驶后将自动校准视线并启用分心评估。');
+  const calibrationActiveRef = useRef(false);
+  const calibrationTargetSeenRef = useRef(false);
+  const calibrationFinishStartedRef = useRef(false);
+  const calibrationTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const active = analyzing || nativeGazeSession;
+  const hasCamera = cameraOn || nativeGazeSession;
 
-  const pause = useCallback(() => {
-    epoch.current++; service.current?.pause();
-    frameRef.current = emptyFrame;
-    setStatus('paused'); setFrame(emptyFrame); setCalibrating(false); setValidating(false);
-    setMessage('视线预测已关闭。');
-  }, []);
-  const invalidate = useCallback(() => {
-    service.current?.reset(); setCalibrated(false); setCalibrating(false); setValidating(false);
-    setValidation(null); frameRef.current = emptyFrame; setFrame(emptyFrame);
-  }, []);
-
-  // 节流发布：普通帧最多每 100ms 触发一次重渲染；状态切换帧立即发布。
-  const publishFrame = useCallback((next: GazeFrame) => {
-    const previous = frameRef.current;
-    const stateChanged = !!previous.point !== !!next.point
-      || previous.faceDetected !== next.faceDetected;
-    frameRef.current = next;
-    const now = performance.now();
-    if (stateChanged || now - lastPublishRef.current >= 100) {
-      lastPublishRef.current = now;
-      setFrame(next);
+  function clearCalibrationTimeout() {
+    if (calibrationTimeoutRef.current !== null) {
+      clearTimeout(calibrationTimeoutRef.current);
+      calibrationTimeoutRef.current = null;
     }
-  }, []);
+  }
 
   useEffect(() => {
-    if (!cameraOn) { pause(); invalidate(); setMessage('开启摄像头后，可独立启动视线预测。'); }
-  }, [cameraOn, pause, invalidate]);
-  useEffect(() => {
-    const resized = () => { invalidate(); setMessage('显示区域已改变，请重新校准。'); };
-    window.addEventListener('resize', resized);
-    document.addEventListener('fullscreenchange', resized);
-    return () => {
-      epoch.current++; void service.current?.dispose().catch(() => {}); service.current = null;
-      window.removeEventListener('resize', resized);
-      document.removeEventListener('fullscreenchange', resized);
-    };
-  }, [invalidate]);
+    if (active && hasCamera) {
+      setStatus('running');
+      setMessage(calibrated
+        ? 'GazeFollower 已校准，正在输出归一化落点。'
+        : '请完成视线校准以启用分心评估。');
+      return;
+    }
+    setStatus(hasCamera ? 'paused' : 'idle');
+    setFrame(emptyFrame);
+    setCalibrating(false);
+    setCalibrationTarget(null);
+    clearCalibrationTimeout();
+    calibrationActiveRef.current = false;
+    calibrationTargetSeenRef.current = false;
+    calibrationFinishStartedRef.current = false;
+  }, [active, hasCamera, calibrated]);
 
-  async function start() {
-    if (!cameraOn || !video.current || status === 'loading' || status === 'running') return;
-    const run = ++epoch.current;
-    setStatus('loading'); setMessage('正在加载本地视线模型…');
-    try {
-      if (!service.current) {
-        const { GazeService: Service } = await import('../services/gazeService');
-        if (run !== epoch.current) return;
-        service.current = new Service();
+  const observe = useCallback((gaze: BackendGazeResult) => {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const x = gaze.normalized_x;
+    const y = gaze.normalized_y;
+    const point = x != null && y != null
+      ? {
+        x: x * width, y: y * height,
+        normalizedX: x, normalizedY: y,
+        viewportWidth: width, viewportHeight: height,
+        timestamp: Date.now(),
+        inViewport: x >= 0 && y >= 0 && x < 1 && y < 1,
       }
-      await service.current.start(video.current, next => {
-        if (run === epoch.current) publishFrame(next);
-      }, error => {
-        if (run !== epoch.current) return;
-        epoch.current++; setStatus('error'); setFrame(emptyFrame);
-        setCalibrating(false); setValidating(false);
-        setMessage(error instanceof Error ? error.message : '视线预测失败');
-        const failed = service.current; service.current = null;
-        void failed?.dispose().catch(() => {}); setCalibrated(false); setValidation(null);
-      });
-      if (run !== epoch.current) return;
-      setStatus('running'); setMessage(calibrated ? '视线预测已恢复。' : '模型已就绪，请完成 16 点校准。');
+      : null;
+    setFrame({ point, faceDetected: gaze.face_detected, fps: gaze.fps });
+    setCalibrated(gaze.calibrated);
+
+    if (gaze.calibration_target) {
+      if (calibrationActiveRef.current) calibrationTargetSeenRef.current = true;
+      setCalibrationTarget(gaze.calibration_target);
+    } else if (calibrationActiveRef.current && calibrationTargetSeenRef.current) {
+      setCalibrationTarget(null);
+      if (!calibrationFinishStartedRef.current) {
+        calibrationFinishStartedRef.current = true;
+        setMessage('全部校准点已自动采样，正在拟合 GazeFollower 模型。');
+        void api.finishGazeCalibration().then(() => {
+          clearCalibrationTimeout();
+          calibrationActiveRef.current = false;
+          setCalibrating(false);
+          setCalibrated(true);
+          setMessage('GazeFollower 校准完成，正在启动驾驶视频分析。');
+        }).catch((error: unknown) => {
+          clearCalibrationTimeout();
+          calibrationActiveRef.current = false;
+          setCalibrating(false);
+          setMessage(error instanceof Error ? error.message : 'GazeFollower 校准拟合失败，请重新校准。');
+        });
+      }
+    } else if (gaze.calibrated || !calibrationActiveRef.current) {
+      setCalibrationTarget(null);
+    }
+
+    if (!calibrationFinishStartedRef.current || calibrationActiveRef.current) {
+      if (gaze.status === 'face_missing') setMessage('未检测到可追踪的人脸，请正对摄像头。');
+      else if (calibrationActiveRef.current && calibrationFinishStartedRef.current) {
+        setMessage('全部校准点已自动采样，正在拟合 GazeFollower 模型。');
+      } else if (calibrationActiveRef.current && gaze.calibration_target) {
+        setMessage(`请持续注视校准点 ${gaze.calibration_target.index}/${gaze.calibration_target.total}，无需点击。`);
+      } else if (gaze.status === 'uncalibrated' && !calibrationActiveRef.current) {
+        setMessage('GazeFollower 已运行；请完成视线校准。');
+      } else if (gaze.status === 'tracking') {
+        setMessage(gaze.calibrated
+          ? 'GazeFollower 校准完成，正在后端追踪并输出归一化落点。'
+          : 'GazeFollower 正在后端追踪并输出归一化落点。');
+      }
+    }
+  }, []);
+
+  async function beginCalibration(): Promise<boolean> {
+    try {
+      const { target } = await api.beginGazeCalibration();
+      clearCalibrationTimeout();
+      calibrationActiveRef.current = true;
+      calibrationTargetSeenRef.current = false;
+      calibrationFinishStartedRef.current = false;
+      setCalibrated(false);
+      setCalibrating(true);
+      setCalibrationTarget(target);
+      setMessage('注视圆点即可，GazeFollower 会自动采样，无需点击。');
+      calibrationTimeoutRef.current = setTimeout(() => {
+        calibrationTimeoutRef.current = null;
+        if (!calibrationActiveRef.current) return;
+        calibrationActiveRef.current = false;
+        calibrationTargetSeenRef.current = false;
+        calibrationFinishStartedRef.current = false;
+        setCalibrated(false);
+        setCalibrating(false);
+        setCalibrationTarget(null);
+        setMessage('视线校准超过 58 秒，已自动取消，请检查光线和摄像头后重试。');
+        void api.cancelGazeCalibration().catch((error: unknown) => {
+          setMessage(`校准超时且取消失败：${error instanceof Error ? error.message : '未知错误'}`);
+        });
+      }, CALIBRATION_TIMEOUT_MS);
+      return true;
     } catch (error) {
-      if (run !== epoch.current) return;
-      setStatus('error'); setMessage(error instanceof Error ? error.message : '视线模型加载失败');
-      const failed = service.current; service.current = null;
-      void failed?.dispose().catch(() => {});
-      invalidate();
+      setMessage(error instanceof Error ? error.message : '无法开始视线校准');
+      return false;
     }
   }
-  function beginCalibration() {
-    if (status !== 'running') return;
-    invalidate(); setCalibrating(true); setMessage('注视目标中心，每点点击 5 次；无有效眼部图像时不计数。');
-  }
-  function sample(x: number, y: number) {
-    const accepted = service.current?.calibrate(x, y) ?? false;
-    if (!accepted) setMessage('未取得新的有效眼部图像，请保持头部稳定，稍候再点击。');
-    else setMessage('样本已记录，请继续注视目标。');
-    return accepted;
-  }
-  function finishCalibration() {
-    service.current?.finishCalibration(); setCalibrated(true); setCalibrating(false);
-    setValidating(true); setMessage('校准完成，正在使用独立目标验证误差。');
-  }
-  function finishValidation(result: ValidationResult) {
-    setValidation(result); setValidating(false); setMessage(result.meanError === null
-      ? '有效验证样本不足，请重新校准。' : '验证完成；落点仅作显示，不控制鼠标。');
-  }
-  async function toggleFullscreen() {
+
+  async function cancelCalibration() {
+    clearCalibrationTimeout();
     try {
-      if (document.fullscreenElement) await document.exitFullscreen();
-      else await document.documentElement.requestFullscreen();
-    } catch { setMessage('无法切换全屏，可在当前网页区域校准。'); }
+      await api.cancelGazeCalibration();
+      calibrationActiveRef.current = false;
+      calibrationTargetSeenRef.current = false;
+      calibrationFinishStartedRef.current = false;
+      setCalibrated(false);
+      setCalibrating(false);
+      setCalibrationTarget(null);
+      setFrame(emptyFrame);
+      setMessage('校准已取消，请重新校准。');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '取消视线校准失败');
+    }
   }
-  return { status, frame, calibrated, calibrating, validating, validation, message,
-    showPoint, setShowPoint, toggleFullscreen,
-    start, pause, beginCalibration, sample, finishCalibration, finishValidation,
-    cancelCalibration: () => { invalidate(); setMessage('校准已取消，请重新校准。'); },
-    cancelValidation: () => { setValidating(false); setMessage('已跳过误差验证，当前校准尚未验证。'); },
-    setMessage };
+
+  return {
+    status, frame, calibrated, calibrating, calibrationTarget, message,
+    showPoint, setShowPoint, beginCalibration, cancelCalibration,
+    observe,
+  };
 }
 
 export type GazePrediction = ReturnType<typeof useGazePrediction>;

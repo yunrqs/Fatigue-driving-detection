@@ -10,6 +10,7 @@
   --blue: #5ba8ff;
   --amber: #ffbd68;
   --danger: #ff8191;
+  --safe-green: #6bea9a;
 }
 
 * { box-sizing: border-box; }
@@ -126,7 +127,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outl
 .button-label { flex: 1; }
 /* 开关无前置图标：label 补 30px 左内边距，文字起点与 side-button（icon 20 + gap 10）对齐 */
 .gaze-switch .button-label, .option-switch .button-label { padding-left: 30px; }
-.gaze-switch { width: 100%; display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 10px; color: var(--text); background: #0b1e2d; border: 1px solid #2a495f; border-radius: 9px; font-size: 13px; cursor: pointer; }
+.drive-video-name { overflow: hidden; margin: 0 0 8px; padding: 10px; color: #d5e6f5; background: #0b1e2d; border: 1px solid #2a495f; border-radius: 9px; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.gaze-switch { width: 100%; display: flex; align-items: center; gap: 8px; padding: 12px 8px; margin-bottom: 10px; color: var(--text); background: #0b1e2d; border: 1px solid #2a495f; border-radius: 9px; font-size: 13px; cursor: pointer; }
 .gaze-switch:disabled { opacity: .45; cursor: not-allowed; }
 .switch-track { width: 36px; height: 22px; flex-shrink: 0; padding: 3px; border-radius: 20px; background: #536b7e; }
 .switch-track::after { content: ''; display: block; width: 16px; height: 16px; border-radius: 50%; background: white; }
@@ -247,7 +249,8 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
   font-weight: 700;
   white-space: nowrap;
 }
-.fatigue-status.drowsy { color: var(--amber); border-color: #a8723a; background: rgba(255, 189, 104, .12); }
+.fatigue-status.caution, .verdict-banner.caution { color: var(--amber); border-color: #a8723a; background: rgba(255, 189, 104, .12); }
+.fatigue-status.danger, .verdict-banner.danger { color: var(--danger); border-color: #c24b5c; background: rgba(120, 26, 40, .25); }
 
 /* 4. 摄像头：视频和画布都等比例缩放，保持跟踪框与人脸位置一致 */
 .video-stage {
@@ -258,7 +261,14 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
   border-radius: 12px;
   background: #040d16;
 }
-#camera, #overlay {
+.video-stage.is-danger {
+  animation: video-stage-danger-glow 1.2s ease-in-out infinite;
+}
+@keyframes video-stage-danger-glow {
+  0%, 100% { box-shadow: 0 0 8px 2px rgba(255, 65, 80, .42); }
+  50% { box-shadow: 0 0 28px 8px rgba(255, 65, 80, .86); }
+}
+#camera, #overlay, #drive-video {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -267,6 +277,40 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
 }
 #camera { transform: scaleX(-1); }
 #overlay { z-index: 2; pointer-events: none; }
+#camera.camera-source-hidden { opacity: 0; }
+#drive-video { display: none; }
+.video-stage.is-driving #drive-video { display: block; }
+.video-stage.is-driving #overlay { display: none; }
+.driver-face-preview {
+  position: absolute;
+  top: 50%;
+  right: 1.5%;
+  z-index: 7;
+  display: none;
+  width: 10%;
+  min-width: 80px;
+  max-width: 128px;
+  aspect-ratio: 1;
+  overflow: hidden;
+  transform: translateY(-50%);
+  border: 1px solid rgba(66, 232, 209, .8);
+  border-radius: 10px;
+  background: rgba(4, 13, 22, .88);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, .45);
+}
+.video-stage.is-driving .driver-face-preview { display: block; }
+.driver-face-preview canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
+.driver-face-preview span {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 4px 2px;
+  color: var(--text);
+  background: rgba(4, 13, 22, .78);
+  font-size: 10px;
+  text-align: center;
+}
 .video-placeholder {
   position: absolute;
   inset: 0;
@@ -436,11 +480,18 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
 .gaze-kpis strong { display: block; margin-top: 10px; font-size: 16px; overflow-wrap: anywhere; }
 .gaze-dot { position: fixed; width: 20px; height: 20px; transform: translate(-50%, -50%); border: 2px solid #fff; border-radius: 50%; background: #ef6f9e; box-shadow: 0 0 16px #ef6f9e; pointer-events: none; z-index: 110; }
 .gaze-calibration { position: fixed; inset: 0; z-index: 100; background: #0b1524; color: #edf5ff; }
-.gaze-instructions { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(420px, 75vw); text-align: center; font-size: 13px; }
-.gaze-validation .gaze-instructions { top: auto; bottom: 10px; transform: translateX(-50%); }
-.gaze-instructions p { color: #9fb0c6; line-height: 1.7; }
-.gaze-target { position: absolute; transform: translate(-50%, -50%); display: grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 3px solid white; border-radius: 50%; color: #0b1524; background: #42e8d1; cursor: pointer; font-weight: 700; box-shadow: 0 0 0 7px #42e8d122; }
-.validation-target { pointer-events: none; background: #ffbd68; }
+.gaze-instructions { position: absolute; left: 50%; transform: translateX(-50%); display: flex; align-items: center; justify-content: center; gap: 12px; width: min(900px, calc(100vw - 24px)); min-height: 30px; padding: 4px 8px; border: 1px solid #35556b; border-radius: 8px; background: rgba(11,21,36,.94); font-size: 12px; white-space: nowrap; }
+.gaze-instructions.at-top { top: 6px; }
+.gaze-instructions.at-bottom { bottom: 6px; }
+.gaze-instructions strong { color: #edf5ff; }
+.gaze-instructions span { color: #9fb0c6; }
+.gaze-instructions button { flex-shrink: 0; padding: 4px 8px; font-size: 12px; }
+.gaze-target-progress { font-variant-numeric: tabular-nums; }
+.gaze-target { position: absolute; z-index: 101; transform: translate(-50%, -50%); width: 38px; height: 38px; border: 3px solid white; border-radius: 50%; background: #42e8d1; box-shadow: 0 0 0 7px #42e8d122; pointer-events: none; }
+@media (max-width: 760px) {
+  .gaze-instructions { justify-content: flex-start; gap: 8px; overflow: hidden; }
+  .gaze-instructions span { overflow: hidden; text-overflow: ellipsis; }
+}
 @media (max-width: 760px) { .gaze-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 480px) { .gaze-kpis { grid-template-columns: minmax(0, 1fr); } }
 
@@ -451,25 +502,28 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
 .dashboard .state-panel,
 .dashboard .blink-panel,
 .dashboard .gaze-panel,
+.dashboard .gaze-heatmap-panel,
 .dashboard .fatigue-panel,
 .dashboard .attention-panel,
 .dashboard .timeline-panel { display: none; }
 /* 数据视图：隐藏摄像头面板，显示结果面板（疲劳判定在最上方整行）。侧边栏保留，供切换回摄像头。 */
-.view-data .dashboard { grid-template-areas: "verdict verdict" "fatigue emotion" "blink gaze" "attention attention" "timeline timeline"; }
+.view-data .dashboard { grid-template-areas: "verdict verdict" "fatigue emotion" "blink gaze" "attention attention" "heatmap heatmap" "timeline timeline"; }
 .view-data .camera-panel { display: none; }
 .view-data .verdict-panel,
 .view-data .blink-panel,
 .view-data .gaze-panel,
+.view-data .gaze-heatmap-panel,
 .view-data .fatigue-panel,
 .view-data .attention-panel,
 .view-data .timeline-panel { display: block; }
 .view-data .state-panel { display: flex; }
 @media (max-width: 1000px) {
-  .view-data .dashboard { grid-template-areas: "verdict" "fatigue" "emotion" "blink" "gaze" "attention" "timeline"; }
+  .view-data .dashboard { grid-template-areas: "verdict" "fatigue" "emotion" "blink" "gaze" "attention" "heatmap" "timeline"; }
 }
 
 /* 11. 疲劳判定：多信号融合的最终结果展示 */
 .verdict-panel { grid-area: verdict; }
+.gaze-heatmap-panel { grid-area: heatmap; }
 .verdict-banner {
   display: flex;
   align-items: center;
@@ -479,7 +533,6 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
   border-radius: 14px;
   background: rgba(66, 232, 209, .08);
 }
-.verdict-banner.fatigued { border-color: #a8723a; background: rgba(255, 189, 104, .1); }
 .verdict-mark {
   width: 46px;
   height: 46px;
@@ -492,7 +545,8 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
   border-radius: 50%;
   background: linear-gradient(110deg, #42e8d1, #48d8dc);
 }
-.verdict-banner.fatigued .verdict-mark { color: #3a2508; background: linear-gradient(110deg, #ffbd68, #ff9a4d); }
+.verdict-banner.caution .verdict-mark { color: #3a2508; background: linear-gradient(110deg, #ffbd68, #ff9a4d); }
+.verdict-banner.danger .verdict-mark { color: #3a0610; background: linear-gradient(110deg, #ff8191, #ff4d64); }
 .verdict-banner strong { display: block; font-size: 20px; }
 .verdict-banner p { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
 .verdict-signals { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
@@ -539,6 +593,10 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
 .hud-main { flex: 1; min-width: 0; }
 .hud-main strong { font-size: 20px; font-weight: 800; }
 .hud-main p { margin: 3px 0 0; color: var(--text); font-size: 13px; opacity: .92; }
+.driver-hud.is-safe .hud-main p,
+.driver-hud.is-safe .hud-score b { color: var(--safe-green); }
+.driver-hud.is-caution .hud-main p { color: var(--amber); }
+.driver-hud.is-danger .hud-main p { color: var(--danger); }
 .hud-reasons { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .hud-reasons span {
   padding: 5px 11px;
@@ -548,16 +606,78 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
   opacity: .92;
 }
 .driver-hud.is-danger { animation: hud-pulse 1.2s ease-in-out infinite; }
+.driver-hud.is-distraction-only {
+  left: 50%;
+  right: auto;
+  bottom: 3vh;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  justify-content: center;
+  padding: 14px 34px;
+  transform: translateX(-50%);
+  font-size: clamp(24px, 3vw, 42px);
+}
+.driver-hud.is-distraction-only strong { font-weight: 900; }
+.drive-start-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: #0b1524;
+  color: #edf5ff;
+  text-align: center;
+}
+.drive-start-overlay strong { font-size: clamp(20px, 2.5vw, 32px); }
+.drive-start-overlay span { color: #9fb0c6; }
 @keyframes hud-pulse {
   0%, 100% { box-shadow: 0 0 0 0 rgba(255, 129, 145, .35); }
   50% { box-shadow: 0 0 0 9px rgba(255, 129, 145, 0); }
 }
+
+html:fullscreen,
+html:fullscreen body,
+html:fullscreen #root,
+html:fullscreen .app-shell {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: #000;
+}
+html:fullscreen .app-shell { display: block; }
+html:fullscreen .sidebar,
+html:fullscreen .topbar,
+html:fullscreen .camera-panel > .panel-heading,
+html:fullscreen .camera-footer,
+html:fullscreen .dashboard > :not(.camera-panel),
+html:fullscreen .toast { display: none !important; }
+html:fullscreen .workspace,
+html:fullscreen .dashboard,
+html:fullscreen .camera-panel { width: 100%; height: 100%; margin: 0; padding: 0; }
+html:fullscreen .dashboard { display: block; }
+html:fullscreen .video-stage.is-driving {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  width: 100vw;
+  height: 100vh;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+html:fullscreen #drive-video { object-fit: contain; }
+html:fullscreen .driver-hud { z-index: 3; }
 @media (prefers-reduced-motion: reduce) {
-  .driver-hud.is-danger { animation: none; }
+  .driver-hud.is-danger,
+  .video-stage.is-danger { animation: none; }
+  .video-stage.is-danger { box-shadow: 0 0 16px 4px rgba(255, 65, 80, .7); }
 }
 
 /* 13. 疲劳评分与事件时间线（数据页） */
-.verdict-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.verdict-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
 .vmetric {
   padding: 12px 14px;
   border: 1px solid #29495e;
@@ -569,6 +689,7 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
 .vmetric b.score-low, .vmetric b.level-none { color: var(--cyan); }
 .vmetric b.score-mid, .vmetric b.level-mild, .vmetric b.level-moderate { color: var(--amber); }
 .vmetric b.score-high, .vmetric b.level-severe { color: var(--danger); }
+.risk-score-note { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .timeline-panel { grid-area: timeline; }
 .timeline-actions { display: flex; align-items: center; gap: 10px; }
 .timeline-toggle {
@@ -599,6 +720,11 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
 .timeline-item.kind-severe .timeline-dot { background: var(--danger); box-shadow: 0 0 8px rgba(255, 129, 145, .7); }
 .timeline-item.kind-distract .timeline-dot { background: var(--cyan); box-shadow: 0 0 8px rgba(66, 232, 209, .6); }
 .timeline-label { color: var(--text); font-size: 13px; }
+
+.gaze-heatmap { width: 100%; }
+.gaze-heatmap-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; aspect-ratio: 3 / 2; }
+.gaze-heatmap-grid span { min-width: 0; border: 1px solid rgba(255, 129, 145, .12); border-radius: 4px; }
+.gaze-heatmap-axis { display: flex; justify-content: space-between; margin-top: 8px; color: var(--muted); font-size: 11px; }
 
 /* 14. HUD 内的评分与连续时长 */
 .hud-stats { display: flex; gap: 18px; align-items: center; flex-shrink: 0; }
@@ -649,7 +775,7 @@ h1 { margin: 0; font-size: clamp(25px, 2.5vw, 36px); font-weight: 700; letter-sp
   backdrop-filter: blur(4px);
 }
 .trip-modal {
-  width: min(460px, 100%);
+  width: min(560px, 100%);
   padding: 24px;
   border: 1px solid #28495f;
   border-radius: 18px;

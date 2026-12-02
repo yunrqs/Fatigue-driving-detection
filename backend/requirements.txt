@@ -11,6 +11,10 @@ torch>=2.1
 torchvision>=0.16
 # 现有 face_mesh.py 同时兼容旧 solutions 接口和新 tasks 接口。
 mediapipe>=0.10,<1.0
+# Server-side GazeFollower inference uses the bundled MNN model and package.
+MNN>=3.6.2,<4.0
+pygame>=2.5,<3.0
+screeninfo>=0.8,<1.0
 # ---- 数据与模型训练：mind_wandering 的 dataset / features / training / inference ----
 # 这几项此前既没装也没声明，导致 mind_wandering 一 import 就 ImportError。
 # 显式声明而不是指望传递依赖：indirect 依赖随时可能被上游悄悄移走。

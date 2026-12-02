@@ -1,123 +1,206 @@
 import { expect, test } from './fixtures';
 
-test('本地 FaceMesh 运行文件可加载，空白摄像头不会产生虚假落点', async ({ page }) => {
-  test.setTimeout(60000);
-  const remoteRequests: string[] = [];
-  // 从运行配置取本地 origin，避免把 dev server 端口硬编码在断言里。
-  const localOrigin = new URL(test.info().project.use.baseURL ?? 'http://127.0.0.1:5173').origin;
-  page.on('request', request => {
-    if (!request.url().startsWith(localOrigin) && !request.url().startsWith('data:')) remoteRequests.push(request.url());
-  });
-  await page.route('**/api/**', route => route.fulfill({ status: 503, json: { detail: 'offline' } }));
-  await page.goto('/');
-  await page.getByRole('button', { name: '开启摄像头' }).click();
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await expect(page.getByRole('button', { name: '开始视线校准' })).toBeEnabled({ timeout: 45000 });
-  await expect.poll(async () => Number(await page.locator('.gaze-kpis > div').nth(3).locator('strong').textContent())).toBeGreaterThan(0);
-  await expect(page.locator('.gaze-panel')).toContainText('跟踪丢失');
-  await expect(page.locator('.gaze-dot')).toHaveCount(0);
-  await page.getByRole('button', { name: '关闭摄像头' }).click();
-  await expect(page.locator('.gaze-panel')).toContainText('未运行');
-  expect(remoteRequests).toEqual([]);
-});
-
-test('独立校准、验证、暂停、重启及视口失效，且只申请一次摄像头', async ({ page }) => {
-  test.setTimeout(90000);
-  await page.addInitScript(() => {
-    const state = window as typeof window & { cameraRequests: number; gazeFace: boolean };
-    state.gazeFace = true;
-    // Only replace the detector. Real extraction, regression, calibration and UI still run.
-    window.FaceMesh = class {
-      callback = (_: { multiFaceLandmarks: { x: number; y: number; z: number }[][] }) => {};
-      setOptions() {}
-      onResults(callback: typeof this.callback) { this.callback = callback; }
-      async initialize() {}
-      async close() {}
-      async send() {
-        this.callback({ multiFaceLandmarks: state.gazeFace ? [Array.from({ length: 468 }, (_, i) => ({
-          x: .35 + (i % 10) * .01, y: .35 + (i % 7) * .01, z: 0,
-        }))] : [] });
-      }
-    };
-  });
-  await page.route('**/api/**', route => route.fulfill({ status: 503, json: { detail: 'offline' } }));
-  await page.goto('/');
-  await expect(page.getByRole('switch', { name: '视线预测' })).toBeDisabled();
-  await page.getByRole('button', { name: '开启摄像头' }).click();
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await page.getByRole('button', { name: '开始视线校准' }).click();
-  await page.getByRole('button', { name: '取消校准' }).click();
-  await expect(page.locator('.gaze-dot')).toHaveCount(0);
-  await page.getByRole('button', { name: '开始视线校准' }).click();
-  const target = page.getByRole('button', { name: '记录校准点' });
-  for (let i = 0; i < 16; i++) {
-    await page.waitForTimeout(550); // Target settling is intentional in the calibration contract.
-    for (let j = 0; j < 5; j++) { await target.click(); await page.waitForTimeout(160); }
+function calibrationTarget(index: number) {
+  if (index === 0) {
+    return { x: 0.5, y: 0.5, index, total: 13, progress: 0 };
   }
-  await expect(page.getByRole('dialog', { name: '视线验证' })).toBeVisible();
-  await expect(page.getByRole('dialog', { name: '视线验证' })).toHaveCount(0, { timeout: 20000 });
-  await expect(page.locator('.gaze-panel')).toContainText('验证完成');
-  await expect(page.locator('.gaze-panel')).toContainText('正在预测');
-  await page.getByRole('button', { name: '视线预测', exact: true }).click();
-  await expect(page.getByRole('switch', { name: '视线预测' })).toBeHidden();
-  await expect(page.locator('.gaze-panel')).toContainText('正在预测');
-  await page.getByRole('button', { name: '视线预测', exact: true }).click();
-  await expect(page.getByRole('switch', { name: '视线预测' })).toBeChecked();
-  expect(await page.evaluate(() => (window as typeof window & { cameraRequests: number }).cameraRequests)).toBe(1);
-  await expect(page.locator('.gaze-dot')).toHaveCSS('pointer-events', 'none');
-  await page.evaluate(() => { (window as typeof window & { gazeFace: boolean }).gazeFace = false; });
-  await expect(page.locator('.gaze-panel')).toContainText('跟踪丢失');
-  await expect(page.locator('.gaze-dot')).toHaveCount(0);
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await expect(page.getByRole('button', { name: '保存截图' })).toBeEnabled();
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await expect(page.getByRole('button', { name: '重新校准视线' })).toBeEnabled();
-  await page.setViewportSize({ width: 1000, height: 700 });
-  await expect(page.locator('.gaze-panel')).toContainText('显示区域已改变');
-  await expect(page.getByRole('button', { name: '开始视线校准' })).toBeEnabled();
-  await page.getByRole('button', { name: '关闭摄像头' }).click();
-  await expect(page.getByRole('switch', { name: '视线预测' })).toBeDisabled();
-});
+  return {
+    x: 0.1 + (index % 5) * 0.17,
+    y: 0.1 + Math.floor(index / 5) * 0.35,
+    index,
+    total: 13,
+    progress: Math.round(index * 100 / 13),
+  };
+}
 
-test('模型加载失败可重试且不影响其他分析', async ({ page }) => {
-  await page.route('**/api/**', route => route.fulfill({ json: { ok: true, ready: true } }));
-  await page.route('**/mediapipe/face_mesh/face_mesh.js', route => route.abort());
-  await page.goto('/');
-  await page.getByRole('button', { name: '开启摄像头' }).click();
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await expect(page.locator('.gaze-panel')).toContainText('视线模型加载失败');
-  await expect(page.getByRole('switch', { name: '视线预测' })).toBeEnabled();
-  await expect(page.getByRole('button', { name: '开始分析', exact: true })).toBeEnabled();
-  await expect(page.locator('.gaze-dot')).toHaveCount(0);
-});
+function analysisResult(calibrating: boolean, calibrated: boolean, index: number, faceDetected: boolean) {
+  return {
+    frame_width: 640,
+    frame_height: 480,
+    face_detected: faceDetected,
+    face_box: null,
+    ear: null,
+    threshold: null,
+    eye_state: 'OPEN',
+    blink_detected: false,
+    blink_count: 0,
+    blink_rate_per_min: 0,
+    valid_face_ratio: 1,
+    emotion: null,
+    emotion_confidence: null,
+    emotion_probabilities: {},
+    mar: null,
+    pitch: null,
+    yaw: null,
+    roll: null,
+    is_yawning: false,
+    yawn_duration: 0,
+    is_drowsy: false,
+    is_fatigued: false,
+    eye_drowsy: false,
+    emotion_drowsy: false,
+    pose_drowsy: false,
+    pose_lean_duration: 0,
+    pose: null,
+    attention: null,
+    gaze: {
+      status: faceDetected ? (calibrated ? 'tracking' : 'uncalibrated') : 'face_missing',
+      face_detected: faceDetected,
+      calibrated,
+      normalized_x: calibrated && faceDetected ? 0.5 : null,
+      normalized_y: calibrated && faceDetected ? 0.5 : null,
+      fps: 12,
+      calibration_target: calibrating ? calibrationTarget(index) : null,
+    },
+    distraction_probability: null,
+    distracted: false,
+    distraction: {
+      available: calibrated,
+      probability: null,
+      distracted: false,
+      gaze_outside: false,
+      gaze_deviation_seconds: 0,
+      gaze_outside_ratio: 0,
+      fixation_stagnation: false,
+      head_pose_score: 0,
+      attention_state: 'unknown',
+    },
+    phone_call_detected: false,
+    phone_call_detection_available: true,
+    phone_call_duration_seconds: 0,
+  };
+}
 
-test('加载中关闭摄像头后，不接受迟到的初始化和预测结果', async ({ page }) => {
-  await page.addInitScript(() => {
-    window.FaceMesh = class {
-      setOptions() {}
-      onResults() {}
-      async initialize() { await new Promise(resolve => setTimeout(resolve, 1500)); }
-      async close() {}
-      async send() {}
+function calibrationFitPoints() {
+  return Array.from({ length: 13 }, (_, index) => {
+    const target = calibrationTarget(index + 1);
+    return {
+      index: index + 1,
+      target_x: target.x,
+      target_y: target.y,
+      predicted_x: target.x + 0.01,
+      predicted_y: target.y + 0.01,
     };
   });
-  await page.route('**/api/**', route => route.fulfill({ json: { ok: true, ready: true } }));
+}
+
+test('开始驾驶时自动完成 GazeFollower 13 点校准并进入全屏视频', async ({ page }) => {
+  test.setTimeout(90000);
+  let calibrating = false;
+  let calibrated = false;
+  let targetIndex = 0;
+  let framesOnTarget = 0;
+  let faceDetected = true;
+  let calibrationSampleRequests = 0;
+  let finishRequests = 0;
+  const observedTargets: number[] = [];
+
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/health')) {
+      await route.fulfill({ json: { ok: true, ready: true, api_contract: 'gaze-distraction-v5' } });
+    } else if (path.endsWith('/gaze/session/state')) {
+      const currentResult = analysisResult(calibrating, calibrated, targetIndex, faceDetected);
+      if (calibrating) {
+        if (observedTargets[observedTargets.length - 1] !== targetIndex) {
+          observedTargets.push(targetIndex);
+        }
+        framesOnTarget++;
+        if (framesOnTarget === 2) {
+          framesOnTarget = 0;
+          targetIndex++;
+          if (targetIndex > 12) calibrating = false;
+        }
+      }
+      await route.fulfill({ json: { gaze: currentResult.gaze } });
+    } else if (path.endsWith('/session/start')) {
+      await route.fulfill({ json: { ok: true, ready: true } });
+    } else if (path.endsWith('/gaze/session/stop')) {
+      await route.fulfill({ json: { ok: true } });
+    } else if (path.endsWith('/eyecue/start')) {
+      await route.fulfill({ json: { ok: true, fps: 30, frame_count: 600, width: 960, height: 720 } });
+    } else if (path.endsWith('/eyecue/predict')) {
+      const request = route.request().postDataJSON() as { frame_indices: number[] };
+      await route.fulfill({
+        json: {
+          probability: 0.2,
+          start_frame: request.frame_indices[0],
+          end_frame: request.frame_indices[request.frame_indices.length - 1],
+        },
+      });
+    } else if (path.endsWith('/eyecue/stop')) {
+      await route.fulfill({ json: { ok: true } });
+    } else if (path.endsWith('/analyze')) {
+      const currentResult = analysisResult(calibrating, calibrated, targetIndex, faceDetected);
+      await route.fulfill({ json: currentResult });
+    } else if (path.endsWith('/gaze/calibration/start')) {
+      calibrating = true;
+      calibrated = false;
+      targetIndex = 0;
+      framesOnTarget = 0;
+      await route.fulfill({ json: { ok: true, target: calibrationTarget(targetIndex) } });
+    } else if (path.endsWith('/gaze/calibration/finish')) {
+      finishRequests++;
+      calibrated = true;
+      await route.fulfill({ json: { ok: true, mean_error: 0.04, points: calibrationFitPoints() } });
+    } else if (path.endsWith('/gaze/calibration/cancel')) {
+      calibrating = false;
+      calibrated = false;
+      await route.fulfill({ json: { ok: true } });
+    } else if (path.endsWith('/gaze/calibration/sample')) {
+      calibrationSampleRequests++;
+      await route.fulfill({ status: 404 });
+    } else {
+      await route.fulfill({ json: { ok: true } });
+    }
+  });
+
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: '开始视线校准' })).toHaveCount(0);
+  await page.getByRole('button', { name: '开始驾驶' }).click();
+  const target = page.locator('.gaze-target');
+  await expect(target).toHaveAttribute('style', /left: 50%; top: 50%/);
+  const calibrationDialog = page.getByRole('dialog', { name: 'GazeFollower 视线校准' });
+  await expect(calibrationDialog).toContainText('无需点击');
+  await expect(calibrationDialog.getByRole('button', { name: '记录校准点' })).toHaveCount(0);
+  await expect(page.locator('.video-stage')).toHaveClass(/is-driving/, { timeout: 30000 });
+  expect(observedTargets).toEqual(Array.from({ length: 13 }, (_, index) => index));
+  expect(calibrationSampleRequests).toBe(0);
+  expect(finishRequests).toBe(1);
+  await expect(page.locator('#drive-video')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement !== null)).toBe(true);
+  await expect(page.locator('.gaze-panel')).toContainText('校准完成');
+  await expect(page.locator('.gaze-panel')).toContainText('正在预测落点坐标');
+
+  faceDetected = false;
+  await expect(page.locator('.gaze-panel')).toContainText('跟踪丢失');
+  faceDetected = true;
+  await expect(page.locator('.gaze-panel')).toContainText('正在预测');
+
+  await page.keyboard.press('Escape');
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+  await expect(page.getByRole('button', { name: '开始分析' })).toBeEnabled();
+  await page.getByRole('button', { name: '开始分析' }).click();
+  expect(await page.evaluate(() => (window as typeof window & { cameraRequests: number }).cameraRequests)).toBe(1);
+  await page.getByRole('button', { name: '关闭摄像头' }).click();
+});
+
+test('旧版后端接口会阻止开始分析并明确提示重启', async ({ page }) => {
+  let startRequests = 0;
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith('/health')) {
+      await route.fulfill({ json: { ok: true, ready: true, api_contract: 'gaze-distraction-v3' } });
+    } else if (path.endsWith('/session/start')) {
+      startRequests++;
+      await route.fulfill({ json: { ok: true, ready: true } });
+    } else {
+      await route.fulfill({ json: { ok: true } });
+    }
+  });
   await page.goto('/');
   await page.getByRole('button', { name: '开启摄像头' }).click();
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await expect(page.getByRole('switch', { name: '视线预测' })).toContainText('加载中');
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await expect(page.getByRole('switch', { name: '视线预测' })).not.toBeChecked();
-  await page.waitForTimeout(1800);
-  await expect(page.locator('.gaze-panel')).toContainText('未运行');
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await expect(page.getByRole('button', { name: '开始视线校准' })).toBeEnabled();
-  await expect(page.getByRole('switch', { name: '视线预测' })).toBeChecked();
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await page.getByRole('switch', { name: '视线预测' }).click();
-  await page.getByRole('button', { name: '关闭摄像头' }).click();
-  await page.waitForTimeout(1800);
-  await expect(page.locator('.gaze-panel')).toContainText('未运行');
-  await expect(page.getByRole('button', { name: '开始视线校准' })).toBeDisabled();
-  await expect(page.locator('.gaze-dot')).toHaveCount(0);
+  await page.getByRole('button', { name: '开始分析' }).click();
+  await expect(page.locator('.toast')).toContainText('后端进程是旧版接口');
+  expect(startRequests).toBe(0);
 });

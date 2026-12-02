@@ -1,6 +1,5 @@
 import { useState, type ComponentProps, type ReactNode } from 'react';
 import Icon from '../../../components/Icon';
-import type { GazePrediction } from '../../gaze/hooks/useGazePrediction';
 import type { Sensitivity } from '../types';
 
 interface Props {
@@ -8,10 +7,12 @@ interface Props {
   cameraLoading: boolean;
   modelLoading: boolean;
   analyzing: boolean;
+  driving: boolean;
+  driveStarting: boolean;
   resetting: boolean;
+  driveVideoName: string;
   serviceOnline: boolean;
   serviceText: string;
-  gaze: GazePrediction;
   collapsed: boolean;
   showPoseKeypoints: boolean;
   onTogglePoseKeypoints: (checked: boolean) => void;
@@ -21,8 +22,9 @@ interface Props {
   onCamera: () => void;
   onToggleAnalysis: () => void;
   runSeconds: number;
+  onStartDriving: () => void;
+  onStopDriving: () => void;
   onReset: () => void;
-  onCapture: () => void;
   onVideoTest: () => void;
   muted: boolean;
   onToggleMuted: () => void;
@@ -59,14 +61,11 @@ function SideButton({ icon, children, className = '', ...props }: ComponentProps
 }
 
 export default function Sidebar(props: Props) {
-  const { gaze } = props;
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const cameraLabel = props.cameraLoading ? '正在开启摄像头' : props.cameraOn ? '关闭摄像头' : '开启摄像头';
   const analysisLabel = props.modelLoading ? '正在加载模型' : props.analyzing ? '停止分析' : '开始分析';
   const runMinutes = String(Math.floor(props.runSeconds / 60)).padStart(2, '0');
   const runClock = `${runMinutes}:${String(props.runSeconds % 60).padStart(2, '0')}`;
-  const gazeOn = gaze.status === 'running' || gaze.status === 'loading';
-  const gazeLabel = gaze.status === 'loading' ? '加载中' : gazeOn ? '已开启' : '已关闭';
 
   return <aside className="sidebar" aria-label="功能控制栏">
     <div className="brand">
@@ -78,13 +77,14 @@ export default function Sidebar(props: Props) {
     </div>
     <div className={`sidebar-status${props.serviceOnline ? ' online' : ''}`} title={props.serviceText}>
       <span className="status-dot" />
-      <div><strong>{props.serviceText}</strong><p>情绪与眨眼识别服务</p></div>
+      <div><strong>{props.serviceText}</strong><p>疲劳、情绪与视线分析服务</p></div>
     </div>
     <nav className="controls" aria-label="识别控制">
       <div className="controls-main">
       <ControlGroup id="capture-controls" label="采集控制" icon="camera">
         <SideButton icon="camera" className={props.cameraOn ? '' : 'primary'} onClick={props.onCamera}
-          disabled={props.cameraLoading} aria-label={cameraLabel} title={cameraLabel}>{cameraLabel}</SideButton>
+          disabled={props.cameraLoading || props.driveStarting || props.driving}
+          aria-label={cameraLabel} title={cameraLabel}>{cameraLabel}</SideButton>
         <button type="button" className={`side-button${props.analyzing ? ' primary' : ''}`}
           aria-pressed={props.analyzing} onClick={props.onToggleAnalysis}
           disabled={!props.cameraOn || props.modelLoading || props.resetting}
@@ -93,23 +93,17 @@ export default function Sidebar(props: Props) {
           <span className="button-label">{props.analyzing ? '停止分析' : '开始分析'}</span>
           {props.analyzing && <span className="switch-badge" aria-hidden="true">{runClock}</span>}
         </button>
-        <SideButton icon="image" onClick={props.onCapture} disabled={!props.cameraOn}
-          aria-label="保存截图" title="保存截图">保存截图</SideButton>
       </ControlGroup>
-      <ControlGroup id="gaze-controls" label="视线预测" icon="eye">
-        <button type="button" className="gaze-switch" role="switch" aria-label="视线预测"
-          aria-checked={gazeOn} disabled={!props.cameraOn} title={`视线预测 · ${gazeLabel}`}
-          onClick={() => gazeOn ? gaze.pause() : void gaze.start()}>
-          <span className="button-label">视线预测</span><span className="switch-track" aria-hidden="true" />
-          <span className="switch-status">{gazeLabel}</span>
-        </button>
-        <SideButton icon="target" onClick={gaze.beginCalibration} disabled={gaze.status !== 'running'}
-          aria-label={gaze.calibrated ? '重新校准视线' : '开始视线校准'} title={gaze.calibrated ? '重新校准视线' : '开始视线校准'}>
-          {gaze.calibrated ? '重新校准视线' : '开始视线校准'}
-        </SideButton>
-        <SideButton icon="fullscreen" onClick={() => void gaze.toggleFullscreen()} aria-label="切换全屏" title="切换全屏">切换全屏</SideButton>
-        <label className="point-toggle" title="显示落点"><input type="checkbox" checked={gaze.showPoint}
-          aria-label="显示落点" onChange={event => gaze.setShowPoint(event.target.checked)} /><span className="button-label">显示落点</span></label>
+      <ControlGroup id="drive-video-controls" label="模拟驾驶" icon="play">
+        <p className="drive-video-name" title={props.driveVideoName}>默认视频：{props.driveVideoName}</p>
+        <SideButton icon="play" className={props.driving || props.driveStarting ? 'active' : 'primary'}
+          onClick={props.onStartDriving}
+          disabled={props.driving || props.driveStarting || props.cameraLoading || props.modelLoading || props.resetting}
+          aria-label="开始驾驶" title="播放已选视频并启动驾驶员分析">开始驾驶</SideButton>
+        {props.driveStarting && <p className="gaze-description">正在校准视线，完成后自动开始播放。</p>}
+        {(props.driving || props.driveStarting) && <SideButton icon="pause" onClick={props.onStopDriving}
+          aria-label="停止驾驶" title="暂停视频与驾驶员分析">停止驾驶</SideButton>}
+        <p className="gaze-description">播放 GazeFollower 示例路况视频；摄像头负责驾驶员视线、表情与肢体分析。</p>
       </ControlGroup>
       <ControlGroup id="overlay-controls" label="画面标注" icon="target">
         <label className="point-toggle" title="在实时画面上显示 OpenPose 肢体关键点">
@@ -117,7 +111,7 @@ export default function Sidebar(props: Props) {
             onChange={event => props.onTogglePoseKeypoints(event.target.checked)} />
           <span className="button-label">显示肢体关键点</span>
         </label>
-        <label className="point-toggle" title="用奶娃表情贴图遮挡实时画面与截图中的人脸；识别仍使用原始帧">
+        <label className="point-toggle" title="用奶娃表情贴图遮挡实时画面中的人脸；识别仍使用原始帧">
           <input type="checkbox" checked={props.faceMaskEnabled} aria-label="遮挡人脸"
             onChange={event => props.onToggleFaceMask(event.target.checked)} />
           <span className="button-label">遮挡人脸</span>
@@ -147,8 +141,8 @@ export default function Sidebar(props: Props) {
         </div>
         <SideButton icon="reset" onClick={props.onEndTrip} aria-label="结束监测并查看行程总结" title="结束监测并查看行程总结">结束监测</SideButton>
       </ControlGroup>
-      <div className="privacy-note" title="人脸在显示与截图中被遮挡；识别仍需原始帧，画面仅在本机分析、不保存视频。">
-        <Icon name="shield" /><div><strong>本地处理</strong><p>人脸在显示与截图中被遮挡；识别仍需原始帧，画面仅在本机分析、不保存视频。</p></div>
+      <div className="privacy-note" title="人脸在显示中被遮挡；识别仍需原始帧，画面仅在本机分析、不保存视频。">
+        <Icon name="shield" /><div><strong>本地处理</strong><p>人脸在显示中被遮挡；识别仍需原始帧，画面仅在本机分析、不保存视频。</p></div>
       </div>
       </div>
       <ControlGroup id="tool-controls" label="工具" icon="tools" className="tools-group">

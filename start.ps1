@@ -2,6 +2,7 @@ param([switch]$BackendOnly)
 
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
+$expectedApiContract = 'gaze-distraction-v5'
 
 # The CMD wrapper keeps any setup error visible when launched by double-click.
 & (Join-Path $PSScriptRoot 'setup.ps1') -BackendOnly:$BackendOnly
@@ -10,7 +11,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 function Test-BackendHealth {
     try {
         $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8001/api/health' -TimeoutSec 2
-        return $health.ok -eq $true
+        return $health.ok -eq $true -and $health.api_contract -eq $expectedApiContract
     } catch { return $false }
 }
 
@@ -47,6 +48,12 @@ function Stop-StaleBackend {
     }
 }
 
+function Get-BackendHealth {
+    try {
+        return Invoke-RestMethod -Uri 'http://127.0.0.1:8001/api/health' -TimeoutSec 2
+    } catch { return $null }
+}
+
 function Stop-BackendProcess {
     param($Process)
     if (-not $Process) { return }
@@ -54,6 +61,11 @@ function Stop-BackendProcess {
     # The process we hold is the cmd.exe wrapper, and python.exe is its child.
     # /T kills the whole tree so the port is actually released; /F skips the confirmation prompt.
     & taskkill.exe /T /F /PID $Process.Id 2>&1 | Out-Null
+}
+
+$existingHealth = Get-BackendHealth
+if ($existingHealth -and $existingHealth.ok -eq $true -and $existingHealth.api_contract -ne $expectedApiContract) {
+    throw 'An older backend is already running on port 8001. Stop its existing terminal, then rerun start.cmd.'
 }
 
 $backendHealthy = Test-BackendHealth
