@@ -31,6 +31,7 @@ class BodyPoseResult:
     left_wrist_raise: Optional[float] = None    # 手腕相对肩部高度（归一化）
     right_wrist_raise: Optional[float] = None
     lean_angle: Optional[float] = None          # 身体侧倾角（度）
+    lean_source: Optional[str] = None           # 侧倾来源：hip（颈-髋）/ shoulder（肩线降级）
     shoulder_tilt: Optional[float] = None       # 肩部倾斜角（度）
 
 
@@ -58,3 +59,6 @@ class FatigueResult:
     pose_drowsy: bool = False
     pose_lean_duration: float = 0.0
     pose: Optional[BodyPoseResult] = None
+    # 检测到的最大人脸框 [x, y, w, h]（像素），未检测到为 None。
+    # 供上层复用做情绪识别 ROI，避免同一帧重复运行一套人脸检测器。
+    face_box: Optional[List[int]] = None

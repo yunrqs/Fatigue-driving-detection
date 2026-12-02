@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import * as api from '../../features/monitoring/api';
 import { captureVideo, playCamera, toJpeg } from '../../features/monitoring/camera';
 import Sidebar from '../../features/monitoring/components/Sidebar';
@@ -22,12 +22,53 @@ import type { BodyPoseStatus } from '../../features/bodyrecognition/types';
 import {
   GAZE_HEATMAP_CELL_COUNT, gazeHeatmapCellIndex,
 } from '../../features/monitoring/components/GazeHeatmap';
+import { getFrogImageLoader } from '../../features/monitoring/core/face-mask-loader.mjs';
+import { resolveFaceMaskState } from '../../features/monitoring/core/face-mask-state.mjs';
+import { coverDrawParams, FACE_MASK_GEOMETRY, resolveMaskRect } from '../../features/monitoring/core/face-mask-geometry.mjs';
+import type { FaceMaskPrevious } from '../../features/monitoring/core/face-mask-state.mjs';
+import type { FaceBoxTuple } from '../../features/monitoring/core/face-mask-geometry.mjs';
+import { composeCaptureOverlay } from '../../features/monitoring/core/face-mask-capture.mjs';
 
 // 情绪中文标签，供摄像头画面人脸框叠加显示（与 ResultPanels 的情绪映射一致）。
 const EMOTION_LABEL: Record<Emotion, string> = {
   angry: '愤怒', disgust: '厌恶', fear: '恐惧', happy: '愉悦',
   sad: '悲伤', surprise: '惊讶', neutral: '中性',
 };
+
+// 遮挡兜底纯色：不透明，任何失败路径都用它铺满遮挡矩形，不允许透出真实人脸。
+const MASK_FALLBACK_COLOR = '#10243a';
+
+// 人脸框与情绪标签的绘制逻辑。原样抽出，供「遮挡开启」与「遮挡关闭」两条分支共用，
+// 保证关闭遮挡后既有人脸框与标注行为完全不变。
+function drawFaceAnnotation(context: CanvasRenderingContext2D, result: AnalysisResult) {
+  if (!result.face_box) return;
+  const [x, y, width, height] = result.face_box;
+  const color = result.blink_detected ? '#ffbd68' : '#42e8d1';
+  context.strokeStyle = color;
+  context.lineWidth = 2;
+  context.setLineDash([12, 7]);
+  context.strokeRect(x, y, width, height);
+  context.setLineDash([]);
+
+  // 人脸框上方叠加情绪标签：情绪 + 置信度 + 睁/闭眼状态，与框绑定显示。
+  const emotionText = result.emotion ? EMOTION_LABEL[result.emotion] : '—';
+  const confText = result.emotion_confidence != null ? `${Math.round(result.emotion_confidence * 100)}%` : '';
+  const stateText = result.blink_detected ? '闭眼' : '睁眼';
+  const label = `${emotionText}${confText ? ` ${confText}` : ''} · ${stateText}`;
+
+  context.font = '12px "Microsoft YaHei", system-ui, sans-serif';
+  const textWidth = context.measureText(label).width;
+  const padX = 8;
+  const boxHeight = 21;
+  const labelX = x;
+  const labelY = Math.max(0, y - boxHeight - 4);
+  context.fillStyle = 'rgba(7,16,29,.85)';
+  context.fillRect(labelX, labelY, textWidth + padX * 2, boxHeight);
+  context.fillStyle = color;
+  context.textBaseline = 'middle';
+  context.fillText(label, labelX + padX, labelY + boxHeight / 2 + 1);
+  context.textBaseline = 'alphabetic';
+}
 
 // 上传到后端的帧做了水平镜像（captureVideo 内 scale(-1,1)），OpenPose 返回的
 // left/right 与用户真实左右相反；这里交换左右字段让面板数据与真实肢体一致。
@@ -152,6 +193,16 @@ export default function App() {
   const [history, setHistory] = useState<ChartPoint[]>([]);
   const [toast, setToast] = useState({ message: '', error: false });
   const [showPoseKeypoints, setShowPoseKeypoints] = useState(false);
+  // 人脸遮挡开关，默认开启；关闭后恢复原有人脸框与标注行为、截图也恢复原行为。
+  const [faceMaskEnabled, setFaceMaskEnabled] = useState(true);
+  // 遮挡开关的同步镜像：clearOverlay / saveCapture 是命令式路径，必须读到最新开关值，
+  // 不能依赖 effect 闭包（可能滞后一帧）。每次渲染同步更新。
+  const faceMaskEnabledRef = useRef(faceMaskEnabled);
+  faceMaskEnabledRef.current = faceMaskEnabled;
+  // 状态归并的历史值，以及最近一次有效人脸框与其时间戳（供缺框时短时沿用）。
+  const maskPreviousRef = useRef<FaceMaskPrevious | null>(null);
+  const lastFaceBoxRef = useRef<FaceBoxTuple | null>(null);
+  const lastFaceSeenAtRef = useRef<number | null>(null);
   // 视图切换：摄像头页放实时画面与控制，数据页放结果面板。视频元素始终挂载，切换不影响采集与分析。
   const [view, setView] = useState<'camera' | 'data'>('camera');
 
@@ -175,6 +226,9 @@ export default function App() {
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const facePreviewRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  // 视频文件回退：摄像头不可用时用本地视频播放，video 元素作为同一采集源。
+  const videoUrlRef = useRef<string | null>(null);
+  const videoFileInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingFrameRef = useRef<Promise<void> | null>(null);
@@ -208,6 +262,9 @@ export default function App() {
   const lastEyeCueSubmittedFrameRef = useRef(-1);
   const lastEyeCueResultFrameRef = useRef(-1);
   const distractionProbability = driving ? eyeCueProbability : null;
+
+  // 会话启动时一次性预加载 14 张奶娃表情贴图，命中浏览器缓存；后续状态切换只换引用。
+  useEffect(() => { getFrogImageLoader(); }, []);
 
   useEffect(() => { mutedRef.current = muted; }, [muted]);
   useEffect(() => { sensitivityRef.current = sensitivity; }, [sensitivity]);
@@ -308,8 +365,7 @@ export default function App() {
       clearInterval(healthTimer);
       clearInterval(clockTimer);
       clearTimeout(toastTimerRef.current);
-      streamRef.current?.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
+      closeSource();
       if (gazeSessionActiveRef.current) {
         void api.cancelGazeCalibration().catch(() => undefined);
         gazeSessionActiveRef.current = false;
@@ -318,11 +374,127 @@ export default function App() {
     };
   }, []);
 
+  // 把 canvas 同步铺满不透明兜底色，并重置变换，避免沿用镜像/缩放导致覆盖不全。
+  // 用于命令式清空路径（暂停/重置/停止）与导出降级：任意时刻都不留下透明、露出真脸的窗口。
+  function paintOpaqueFallback(context: CanvasRenderingContext2D, width: number, height: number) {
+    context.save();
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.fillStyle = MASK_FALLBACK_COLOR;
+    context.fillRect(0, 0, width, height);
+    context.restore();
+  }
+
+  /**
+   * 同步绘制整层 overlay（遮挡 / 人脸框 / 情绪标签 / 关键点）。
+   * 抽成函数供 overlay effect 与 saveCapture 共用：后者在导出前先调用一次，
+   * 不依赖 passive effect 是否已执行，避免导出到尚未绘制遮挡的画面。
+   * 返回 true 表示 overlay 上已确定存在不透明遮挡（或遮挡关闭、本就无需遮挡）；
+   * 返回 false 表示遮挡开启却无法绘制，调用方必须在导出 canvas 上补不透明兜底色。
+   */
+  function renderOverlay(): boolean {
+    const canvas = overlayRef.current;
+    if (!canvas) return false;
+    const context = canvas.getContext('2d');
+    if (!context) return false;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+
+    // 遮挡关闭：完全恢复原有绘制（人脸框/情绪标签/关键点），不画任何遮挡。
+    if (!faceMaskEnabledRef.current) {
+      if (!analyzing || !cameraOn || !result) return true;
+      canvas.width = result.frame_width;
+      canvas.height = result.frame_height;
+      drawFaceAnnotation(context, result);
+      if (showPoseKeypoints && result.pose?.person_detected) {
+        drawPoseKeypoints(context, result.pose);
+      }
+      return true;
+    }
+
+    // 遮挡开启但摄像头未开：画面是占位图（z-index 高于 overlay）、无真实人脸；
+    // 仍同步铺满兜底色，保证 overlay 自身不透明，杜绝任何透明窗口。
+    if (!cameraOn) {
+      paintOpaqueFallback(context, canvas.width, canvas.height);
+      return true;
+    }
+
+    // 统一 overlay 尺寸：有分析结果用分析帧尺寸，否则用视频尺寸。
+    // 不假定两个 canvas 同尺寸，后续截图合成按导出尺寸等比缩放。
+    const video = cameraVideoRef.current;
+    const frameWidth = result ? result.frame_width : (video?.videoWidth || canvas.width);
+    const frameHeight = result ? result.frame_height : (video?.videoHeight || canvas.height);
+    if (canvas.width !== frameWidth) canvas.width = frameWidth;
+    if (canvas.height !== frameHeight) canvas.height = frameHeight;
+
+    // 记录最近一次有效人脸框，供 face_box 缺失时短时沿用。
+    const faceBox = result?.face_box ?? null;
+    if (faceBox && faceBox[2] > 0 && faceBox[3] > 0) {
+      lastFaceBoxRef.current = faceBox;
+      lastFaceSeenAtRef.current = performance.now();
+    }
+
+    // 状态归并：用 eye_state（带连续帧约束）而非单帧 blink_detected 选择贴图槽位。
+    const { key, previous } = resolveFaceMaskState({
+      emotion: result?.emotion ?? null,
+      eyeState: result?.eye_state ?? null,
+      previous: maskPreviousRef.current,
+    });
+    maskPreviousRef.current = previous;
+
+    // 本帧遮挡矩形：有框用外扩，无框短时沿用最近框，超时/从未有框用中央兜底。
+    const { rect, source } = resolveMaskRect({
+      faceBox,
+      lastFaceBox: lastFaceBoxRef.current,
+      lastSeenAt: lastFaceSeenAtRef.current,
+      now: performance.now(),
+      frameWidth: canvas.width,
+      frameHeight: canvas.height,
+      timeoutMs: FACE_MASK_GEOMETRY.lastBoxTimeoutMs,
+    });
+
+    // 从未有框/超时/未开始分析时人脸位置未知，先铺满整个画面不透明底色，杜绝漏脸。
+    if (source === 'center') {
+      paintOpaqueFallback(context, canvas.width, canvas.height);
+    }
+
+    const loader = getFrogImageLoader();
+    const image = loader.select(key);
+    const params = image ? coverDrawParams(image.naturalWidth, image.naturalHeight, rect) : null;
+    if (image && params) {
+      // 不透明贴图按 cover 铺满外扩矩形，盖住额头、下巴与脸侧。
+      context.drawImage(
+        image, params.sx, params.sy, params.sw, params.sh,
+        params.dx, params.dy, params.dw, params.dh,
+      );
+    } else {
+      // 失败即遮挡：图片未加载、解码失败或槽位缺失时，一律画不透明兜底，不跳过绘制。
+      context.fillStyle = MASK_FALLBACK_COLOR;
+      context.fillRect(rect.x, rect.y, rect.width, rect.height);
+    }
+
+    // 绘制顺序：贴图 → 人脸框与情绪标签 → 肢体关键点，保证分析结果不被遮掉。
+    // result 存在即绘制标注：暂停/未分析但仍有上一帧结果时，人脸框与标签仍显示在贴图之上。
+    if (result) drawFaceAnnotation(context, result);
+    if (result && showPoseKeypoints && result.pose?.person_detected) {
+      drawPoseKeypoints(context, result.pose);
+    }
+    return true;
+  }
+
   function clearOverlay() {
     const canvas = overlayRef.current;
-    if (canvas) canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
     const faceCanvas = facePreviewRef.current;
     if (faceCanvas) faceCanvas.getContext('2d')?.clearRect(0, 0, faceCanvas.width, faceCanvas.height);
+    if (!canvas) return;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    // 遮挡开启时，命令式清空会留下透明帧：passive effect 要等 paint 之后才重绘，
+    // 暂停/重置/停止的一瞬间会漏出真脸。改为同步铺满不透明兜底；
+    // 只操作 canvas、不读视频源，因此 stopSource 关闭视频后也不会异常。
+    if (faceMaskEnabledRef.current) {
+      paintOpaqueFallback(context, canvas.width, canvas.height);
+    } else {
+      context.clearRect(0, 0, canvas.width, canvas.height);
+    }
   }
 
   function pauseAnalysis() {
@@ -394,14 +566,31 @@ export default function App() {
     }
   }
 
+  // 释放当前画面源（摄像头流或本地视频），两条路径共用。
+  function closeSource() {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoUrlRef.current) {
+      URL.revokeObjectURL(videoUrlRef.current);
+      videoUrlRef.current = null;
+    }
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = null;
+      cameraVideoRef.current.removeAttribute('src');
+      cameraVideoRef.current.load();
+    }
+  }
+
+  function stopSource() {
+    pauseAnalysis();
+    closeSource();
+    setCameraOn(false);
+    setResolution('—');
+  }
+
   async function toggleCamera() {
-    if (streamRef.current) {
-      pauseAnalysis();
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-      if (cameraVideoRef.current) cameraVideoRef.current.srcObject = null;
-      setCameraOn(false);
-      setResolution('—');
+    if (streamRef.current || videoUrlRef.current) {
+      stopSource();
       return;
     }
     try {
@@ -412,8 +601,39 @@ export default function App() {
     }
   }
 
+  // 摄像头不可用时的回退：播放用户选择的本地视频文件，复用同一采集/分析链路。
+  async function loadVideoFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = ''; // 允许重复选择同一文件
+    if (!file) return;
+    stopSource();
+    setCameraLoading(true);
+    try {
+      const url = URL.createObjectURL(file);
+      videoUrlRef.current = url;
+      const video = cameraVideoRef.current;
+      if (!mountedRef.current || !video) {
+        closeSource();
+        return;
+      }
+      video.src = url;
+      video.loop = true;
+      video.muted = true;
+      await playCamera(video);
+      if (!mountedRef.current) return;
+      setResolution(`${video.videoWidth}×${video.videoHeight}`);
+      setCameraOn(true);
+      notify(`已载入视频「${file.name}」，可开始识别。`);
+    } catch (error) {
+      closeSource();
+      notify(`无法播放该视频：${errorMessage(error)}`, true);
+    } finally {
+      if (mountedRef.current) setCameraLoading(false);
+    }
+  }
+
   async function startAnalysis(): Promise<boolean> {
-    if (!streamRef.current || analyzing || modelLoading || resetting) return false;
+    if (!(streamRef.current || videoUrlRef.current) || analyzing || modelLoading || resetting) return false;
     const runId = runIdRef.current;
     // 在用户手势内激活音频上下文，否则疲劳告警音会被浏览器静音策略拦截。
     primeAudio();
@@ -424,7 +644,8 @@ export default function App() {
       const health = await api.checkHealth();
       if (!api.isBackendCompatible(health)) throw new Error(api.BACKEND_VERSION_ERROR);
       await api.startSession();
-      if (!mountedRef.current || runId !== runIdRef.current || !streamRef.current) return false;
+      if (!mountedRef.current || runId !== runIdRef.current
+        || !(streamRef.current || videoUrlRef.current)) return false;
       fullAnalysisReadyRef.current = true;
       setService({ online: true, text: '识别服务就绪' });
       setAnalyzing(true);
@@ -805,17 +1026,19 @@ export default function App() {
   }, [analyzing]);
 
   useEffect(() => {
-    const canvas = overlayRef.current;
-    if (!canvas) return;
     const faceCanvas = facePreviewRef.current;
     if (faceCanvas) {
       const faceContext = faceCanvas.getContext('2d');
       if (faceContext) {
         faceCanvas.width = 180;
         faceCanvas.height = 180;
-        faceContext.clearRect(0, 0, faceCanvas.width, faceCanvas.height);
+        if (faceMaskEnabled) {
+          paintOpaqueFallback(faceContext, faceCanvas.width, faceCanvas.height);
+        } else {
+          faceContext.clearRect(0, 0, faceCanvas.width, faceCanvas.height);
+        }
         const cameraVideo = cameraVideoRef.current;
-        if (driving && analyzing && cameraOn && result?.face_box
+        if (!faceMaskEnabled && driving && analyzing && cameraOn && result?.face_box
           && cameraVideo?.videoWidth && cameraVideo.videoHeight
           && result.frame_width && result.frame_height) {
           const [x, y, width, height] = result.face_box;
@@ -838,45 +1061,8 @@ export default function App() {
         }
       }
     }
-    const context = canvas.getContext('2d');
-    if (!context) return;
-    context.clearRect(0, 0, canvas.width, canvas.height);
-    if (driving) return;
-    if (!analyzing || !cameraOn || !result) return;
-    canvas.width = result.frame_width;
-    canvas.height = result.frame_height;
-    if (result.face_box) {
-      const [x, y, width, height] = result.face_box;
-      const color = result.blink_detected ? '#ffbd68' : '#42e8d1';
-      context.strokeStyle = color;
-      context.lineWidth = 2;
-      context.setLineDash([12, 7]);
-      context.strokeRect(x, y, width, height);
-      context.setLineDash([]);
-
-      // 人脸框上方叠加情绪标签：情绪 + 置信度 + 睁/闭眼状态，与框绑定显示。
-      const emotionText = result.emotion ? EMOTION_LABEL[result.emotion] : '—';
-      const confText = result.emotion_confidence != null ? `${Math.round(result.emotion_confidence * 100)}%` : '';
-      const stateText = result.blink_detected ? '闭眼' : '睁眼';
-      const label = `${emotionText}${confText ? ` ${confText}` : ''} · ${stateText}`;
-
-      context.font = '12px "Microsoft YaHei", system-ui, sans-serif';
-      const textWidth = context.measureText(label).width;
-      const padX = 8;
-      const boxHeight = 21;
-      const labelX = x;
-      const labelY = Math.max(0, y - boxHeight - 4);
-      context.fillStyle = 'rgba(7,16,29,.85)';
-      context.fillRect(labelX, labelY, textWidth + padX * 2, boxHeight);
-      context.fillStyle = color;
-      context.textBaseline = 'middle';
-      context.fillText(label, labelX + padX, labelY + boxHeight / 2 + 1);
-      context.textBaseline = 'alphabetic';
-    }
-    if (showPoseKeypoints && result.pose?.person_detected) {
-      drawPoseKeypoints(context, result.pose);
-    }
-  }, [result, analyzing, cameraOn, showPoseKeypoints, driving]);
+    renderOverlay();
+  }, [result, analyzing, cameraOn, showPoseKeypoints, driving, faceMaskEnabled]);
 
   function clearTripState() {
     riskLevelerRef.current.reset();
@@ -941,10 +1127,26 @@ export default function App() {
   }
 
   function saveCapture() {
-    if (!streamRef.current || !cameraVideoRef.current) return;
+    if (!(streamRef.current || videoUrlRef.current) || !cameraVideoRef.current) return;
     try {
       const video = cameraVideoRef.current;
       const canvas = captureVideo(video, video.videoWidth);
+      // 遮挡开启时，导出前先同步重绘一次 overlay：不依赖 passive effect，
+      // 保证 cameraOn 刚生效或刚被 clearOverlay 清空时，导出的仍是已遮挡画面。
+      // 关闭遮挡时完全不读 overlay，恢复原有导出行为。
+      if (faceMaskEnabledRef.current) {
+        const overlayReady = renderOverlay();
+        const context = canvas.getContext('2d');
+        if (context) {
+          if (overlayReady && overlayRef.current) {
+            // save → 重置变换 → drawImage(overlay, 0, 0, 导出宽, 导出高) → restore，语义不变。
+            composeCaptureOverlay(context, overlayRef.current, canvas.width, canvas.height);
+          } else {
+            // 无法保证 overlay 已遮挡：导出 canvas 先铺满不透明兜底色，绝不导出真脸。
+            paintOpaqueFallback(context, canvas.width, canvas.height);
+          }
+        }
+      }
       const link = document.createElement('a');
       link.download = `focuslens-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
       link.href = canvas.toDataURL('image/jpeg', 0.92);
@@ -987,6 +1189,7 @@ export default function App() {
       onStopDriving={stopDriving}
       onPause={pauseAnalysis} onReset={resetStats} onCapture={saveCapture}
       showPoseKeypoints={showPoseKeypoints} onTogglePoseKeypoints={setShowPoseKeypoints}
+      faceMaskEnabled={faceMaskEnabled} onToggleFaceMask={setFaceMaskEnabled}
       muted={muted} onToggleMuted={() => setMuted(value => !value)}
       nightMode={nightMode} onToggleNightMode={() => setNightMode(value => !value)}
       sensitivity={sensitivity} onSensitivityChange={setSensitivity}
@@ -1024,6 +1227,13 @@ export default function App() {
             <div className={`video-placeholder${cameraOn ? ' hidden' : ''}`}>
               <div className="scan-symbol"><Icon name="camera" /></div><strong>摄像头尚未开启</strong>
               <p>点击左侧「开启摄像头」开始采集</p>
+              <p className="video-fallback-hint">摄像头不可用时，可载入本地视频测试</p>
+              <button type="button" className="video-fallback-btn" disabled={cameraLoading}
+                onClick={() => videoFileInputRef.current?.click()}>
+                <Icon name="image" />载入视频测试
+              </button>
+              <input ref={videoFileInputRef} type="file" accept="video/*" hidden
+                onChange={loadVideoFile} aria-label="选择本地视频文件" />
             </div>
             <div className="frame-corners" aria-hidden="true"><i /><i /><i /><i /></div>
             <DriverHud assessment={fatigueAssessment}

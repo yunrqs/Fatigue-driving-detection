@@ -45,10 +45,15 @@ FATIGUE_FUSION_THRESHOLD = 0.5
 class AnalysisSession:
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        # 模型加载（含可能数十秒的下载）用独立锁串行化，不占用分析锁。
+        # 这样 start() 下载模型期间不会阻塞 analyze/health/reset。
+        self._load_lock = threading.Lock()
         self.blink_detector = None
         self.emotion_recognizer = None
         self.fatigue_detector = None
-        self.face_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+        # 人脸框与情绪 ROI 复用疲劳检测器的 dlib 检测结果，不再单独跑 Haar 级联。
+        # 代际计数：close() 递增，用于放弃"关闭过程中加载完成"的陈旧模型。
+        self._generation = 0
         self.started_at = time.monotonic()
         self.frames = 0
         self.face_frames = 0
@@ -176,9 +181,16 @@ class AnalysisSession:
 
     def start(self) -> None:
         self.stop_gaze_capture()
-        with self.lock:
-            if self.ready:
-                return
+        with self._load_lock:
+            with self.lock:
+                if self.ready:
+                    return
+                # 加载期间不占用分析锁；close() 递增代际后会丢弃过期结果。
+                generation_at_start = self._generation
+                gaze_detector = self.gaze_detector
+                created_gaze_detector = gaze_detector is None
+                if gaze_detector is None:
+                    gaze_detector = GazeFollowerEngine()
             from backend.src.algorithms.blink_detection.blink_detector import BlinkDetector
             from backend.src.algorithms.blink_detection.config import BlinkConfig
             from backend.src.algorithms.emotion.use_model import EmotionRecognizer
@@ -187,12 +199,12 @@ class AnalysisSession:
 
             model = DEFAULT_EMOTION_MODEL
             if not model.is_file():
+                if created_gaze_detector:
+                    gaze_detector.close()
                 raise FileNotFoundError(f"情绪模型不存在：{model}")
-            gaze_detector = self.gaze_detector
-            created_gaze_detector = gaze_detector is None
-            if gaze_detector is None:
-                gaze_detector = GazeFollowerEngine()
             detector = None
+            recognizer = None
+            fatigue = None
             try:
                 # dlib 关键点模型（OpenFace 疲劳检测依赖）不在版本库中，缺失时这里会自动
                 # 下载并解压到 backend/models/dlib/，网络不可用则抛出带修复指引的错误。
@@ -205,23 +217,38 @@ class AnalysisSession:
             except Exception:
                 if detector is not None:
                     detector.close()
+                if fatigue is not None:
+                    fatigue.close()
                 if created_gaze_detector:
                     gaze_detector.close()
                 raise
-            self.blink_detector = detector
-            self.emotion_recognizer = recognizer
-            self.fatigue_detector = fatigue
-            self.gaze_detector = gaze_detector
-            self.started_at = time.monotonic()
-            self.frames = 0
-            self.face_frames = 0
-            self._emotion_drowsy_start = None
+            with self.lock:
+                if self._generation != generation_at_start:
+                    detector.close()
+                    if fatigue is not None:
+                        fatigue.close()
+                    if created_gaze_detector:
+                        gaze_detector.close()
+                    raise RuntimeError("会话已关闭，放弃加载的模型")
+                if self.gaze_detector is None:
+                    self.gaze_detector = gaze_detector
+                elif created_gaze_detector:
+                    gaze_detector.close()
+                self.blink_detector = detector
+                self.emotion_recognizer = recognizer
+                self.fatigue_detector = fatigue
+                self.started_at = time.monotonic()
+                self.frames = 0
+                self.face_frames = 0
+                self._emotion_drowsy_start = None
 
     def close(self) -> None:
         """服务退出时释放 MediaPipe 模型资源。"""
         self.stop_gaze_capture(cancel_calibration=True)
         with self.lock:
             self._stop_eyecue()
+            # 递增代际：使加载过程中被并发 close 的模型在发布前被识别为陈旧。
+            self._generation += 1
             if self.blink_detector is not None:
                 self.blink_detector.close()
             self.blink_detector = None
@@ -311,17 +338,16 @@ class AnalysisSession:
                 return self._analyze_gaze_only(frame)
             self.frames += 1
             blink = self.blink_detector.process_frame(frame)
+            # 疲劳检测内部已用 dlib 检测人脸并输出裁剪后的 face_box；
+            # 直接复用它做情绪 ROI，省掉一帧内的第二次灰度转换与 Haar 级联检测。
             fatigue = self.fatigue_detector.process_frame(frame)
             gaze = self.gaze_detector.process_frame(frame)
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = self.face_cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
-            face_box = None
+            face_box = fatigue.face_box
             emotion = None
             confidence = None
             probabilities = {}
-            if len(faces):
-                x, y, w, h = max(faces, key=lambda item: int(item[2]) * int(item[3]))
-                face_box = [int(x), int(y), int(w), int(h)]
+            if face_box:
+                x, y, w, h = face_box
                 roi = frame[y:y + h, x:x + w]
                 emotion, confidence, probabilities = self.emotion_recognizer.predict(roi)
             if blink.face_detected:

@@ -245,8 +245,10 @@ class BodyPoseDetector:
         thre2 = 0.05
         multiplier = [x * boxsize / ori_img.shape[0] for x in scale_search]
 
-        heatmap_avg = np.zeros((ori_img.shape[0], ori_img.shape[1], 19))
-        paf_avg = np.zeros((ori_img.shape[0], ori_img.shape[1], 38))
+        # 用 float32：模型输出本就是 fp32，np.zeros 默认 float64 会让这两个
+        # 全分辨率缓冲区多占一倍内存，并拖慢后续逐点累加与 resize。
+        heatmap_avg = np.zeros((ori_img.shape[0], ori_img.shape[1], 19), dtype=np.float32)
+        paf_avg = np.zeros((ori_img.shape[0], ori_img.shape[1], 38), dtype=np.float32)
 
         for m in multiplier:
             image_to_test = cv2.resize(ori_img, (0, 0), fx=m, fy=m,
@@ -464,19 +466,27 @@ class BodyPoseDetector:
         if right_shoulder and right_wrist:
             right_wrist_raise = (right_shoulder[1] - right_wrist[1]) / shoulder_width
 
+        shoulder_tilt = None
+        if left_shoulder and right_shoulder:
+            dx = left_shoulder[0] - right_shoulder[0]
+            dy = left_shoulder[1] - right_shoulder[1]
+            shoulder_tilt = float(np.degrees(np.arctan2(dy, dx)))
+
+        # 躯干侧倾：优先用颈-髋轴（最准）；车载画面里髋部常被裁出视野，此时退化为
+        # 肩线倾角——躯干侧倾在图像平面上就表现为肩线旋转。两种来源量纲接近，但
+        # 各自的“正常坐姿”基准不同，由上层按来源分别做基线校准。
         lean_angle = None
+        lean_source = None
         if neck and left_hip and right_hip:
             hip_mid = [(left_hip[0] + right_hip[0]) / 2.0,
                        (left_hip[1] + right_hip[1]) / 2.0]
             # 颈-髋连线相对竖直向下的夹角（图像坐标 y 向下）。
             lean_angle = float(np.degrees(
                 np.arctan2(hip_mid[0] - neck[0], hip_mid[1] - neck[1])))
-
-        shoulder_tilt = None
-        if left_shoulder and right_shoulder:
-            dx = left_shoulder[0] - right_shoulder[0]
-            dy = left_shoulder[1] - right_shoulder[1]
-            shoulder_tilt = float(np.degrees(np.arctan2(dy, dx)))
+            lean_source = "hip"
+        elif shoulder_tilt is not None:
+            lean_angle = shoulder_tilt
+            lean_source = "shoulder"
 
         return BodyPoseResult(
             person_detected=True,
@@ -497,6 +507,7 @@ class BodyPoseDetector:
             left_wrist_raise=left_wrist_raise,
             right_wrist_raise=right_wrist_raise,
             lean_angle=lean_angle,
+            lean_source=lean_source,
             shoulder_tilt=shoulder_tilt,
         )
 

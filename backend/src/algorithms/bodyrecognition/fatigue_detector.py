@@ -42,6 +42,10 @@ class FatigueDetector:
             ) from exc
         self._yawn_start: Optional[float] = None
         self._lean_start: Optional[float] = None
+        # 按侧倾来源（hip / shoulder）分别学习坐姿基线，两者量纲接近但基准不同。
+        self._lean_baseline: dict[str, float] = {}
+        self._lean_updates: dict[str, int] = {}
+        self._lean_updated_at: dict[str, float] = {}
         self._pose: Optional[BodyPoseDetector] = None
         # 上半身肢体动作是“可选增强”：OpenPose 权重约 200 MB，没有可靠的直链，
         # 无法像 dlib 模型那样自动补全。缺失时降级为“打哈欠 + 头部姿态”，
@@ -67,13 +71,24 @@ class FatigueDetector:
         # OpenPose 上半身肢体动作（启用时按隔帧策略运行，且不依赖人脸检测）。
         body_pose = self._pose.process_frame(frame) if self._pose is not None else None
 
-        # 肢体动作疲劳：身体侧倾角持续超过阈值即视为打瞌睡侧倾。
+        # 肢体动作疲劳：先按来源学习“正常坐姿”基线，再判断相对基线的偏移。
+        # 这样坐姿后仰、摄像头安装角度不会直接顶到阈值，也能兼容髋部不可见时
+        # 用肩线倾角降级出来的侧倾量。
         now = time.monotonic()
         lean_angle = (
             body_pose.lean_angle
             if body_pose is not None and body_pose.person_detected else None
         )
-        if lean_angle is not None and abs(lean_angle) > self.config.pose_lean_threshold:
+        lean_source = body_pose.lean_source if body_pose is not None else None
+
+        deviation = None
+        if lean_angle is not None and lean_source is not None:
+            self._update_lean_baseline(lean_source, lean_angle, now)
+            baseline = self._lean_baseline.get(lean_source)
+            if baseline is not None:
+                deviation = abs(lean_angle - baseline)
+
+        if deviation is not None and self._lean_exceeded(deviation):
             if self._lean_start is None:
                 self._lean_start = now
             pose_lean_duration = now - self._lean_start
@@ -103,6 +118,13 @@ class FatigueDetector:
 
         # 取面积最大的人脸，与 monitoring 中情绪识别保持一致。
         rect = max(faces, key=lambda r: r.width() * r.height())
+        # dlib 框可能越界，裁剪到图像内，供上层直接切片做情绪 ROI。
+        height, width = frame.shape[:2]
+        x = max(0, min(int(rect.left()), width - 1))
+        y = max(0, min(int(rect.top()), height - 1))
+        w = max(1, min(int(rect.width()), width - x))
+        h = max(1, min(int(rect.height()), height - y))
+        face_box = [x, y, w, h]
         shape = self.predictor(gray, rect)
         landmarks = [(p.x, p.y) for p in shape.parts()]
 
@@ -140,12 +162,44 @@ class FatigueDetector:
             pose_drowsy=pose_drowsy,
             pose_lean_duration=pose_lean_duration,
             pose=body_pose,
+            face_box=face_box,
         )
 
+    def _update_lean_baseline(self, source: str, angle: float, now: float) -> None:
+        """按来源学习正常坐姿基线，只在前 N 个“看起来正常”的样本上更新。"""
+        baseline = self._lean_baseline.get(source)
+        if baseline is None:
+            self._lean_baseline[source] = angle
+            self._lean_updates[source] = 0
+            self._lean_updated_at[source] = now
+            return
+        if self._lean_updates.get(source, 0) >= self.config.pose_baseline_updates:
+            return
+        # 姿态结果按隔帧复用，限制更新频率，避免同一帧结果被重复计入。
+        if now - self._lean_updated_at.get(source, 0.0) < 1.0:
+            return
+        # 已经明显偏离的样本不进入基线，否则会把真疲劳学成“正常坐姿”。
+        if abs(angle - baseline) > self.config.pose_lean_threshold * 0.5:
+            return
+        alpha = self.config.pose_baseline_alpha
+        self._lean_baseline[source] = baseline + alpha * (angle - baseline)
+        self._lean_updates[source] = self._lean_updates.get(source, 0) + 1
+        self._lean_updated_at[source] = now
+
+    def _lean_exceeded(self, deviation: float) -> bool:
+        """带迟滞的阈值判断：进入用全阈值，退出用按比例下调的阈值。"""
+        enter = self.config.pose_lean_threshold
+        if self._lean_start is not None:
+            return deviation > enter * self.config.pose_lean_exit_ratio
+        return deviation > enter
+
     def reset(self) -> None:
-        """重置打哈欠计时、侧倾计时与肢体动作缓存。"""
+        """重置打哈欠计时、侧倾计时、坐姿基线与肢体动作缓存。"""
         self._yawn_start = None
         self._lean_start = None
+        self._lean_baseline.clear()
+        self._lean_updates.clear()
+        self._lean_updated_at.clear()
         if self._pose is not None:
             self._pose.reset()
 
